@@ -17,8 +17,7 @@ export class SlackNotifier extends Notifier {
   validate() {
     if (!this.options.webhookUrl) {
       throw new Error(
-        'slack: webhookUrl が設定されていません。'
-          + 'config.json に直接書くか、環境変数 SLACK_WEBHOOK_URL を設定してください。',
+        'slack: webhookUrl が設定されていません。config.json の notifiers に Incoming Webhook の URL を書いてください。',
       );
     }
     if (!/^https:\/\/hooks\.slack\.com\//.test(this.options.webhookUrl)) {

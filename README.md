@@ -1,9 +1,10 @@
 # 地震情報チェッカー
 
-地震情報を定期的にチェックし、指定した震度以上の地震が発生したら Slack へ通知します。
+地震情報を定期的にチェックし、指定した震度以上の地震が発生したら Slack や Discord へ通知します。
 cron からの定期実行を想定しています。
 
-地震情報の取得元は、設定の `source` で次の2つから選べます。
+通知先は複数登録でき、通知先ごとに地震情報の取得元を次の2つから選べます
+（[通知先と取得元の設定](#通知先と取得元の設定)を参照）。
 
 | `source` | 取得元 | 特徴 |
 |---|---|---|
@@ -11,8 +12,8 @@ cron からの定期実行を想定しています。
 | `"jma"` | [気象庁防災情報XMLの高頻度フィード](https://www.data.jma.go.jp/developer/xml/feed/eqvol.xml) | 気象庁の電文「震源・震度に関する情報」を直接読む。ページ構造の変更に左右されない |
 
 - 外部ライブラリへの依存はありません（Node.js の標準機能のみ。v22.23.2 で動作確認）
-- 同じ地震を繰り返し通知しません（通知済みIDを `state.json` に記録）
-- 通知先は差し替え可能な構造で、Slack 以外を追加できます
+- 同じ地震を繰り返し通知しません（通知済みIDを取得元ごとに `state.json` へ記録）
+- 通知先は差し替え可能な構造で、Slack・Discord 以外も追加できます
 
 ## 通知の例
 
@@ -32,23 +33,31 @@ cron からの定期実行を想定しています。
 🔗 https://typhoon.yahoo.co.jp/weather/jp/earthquake/20260823224502.html
 ```
 
-Slack では上記に加えて、震度に応じた色バー（震度6以上は赤、5クラスはオレンジ、震度4は黄）、
-震源地の地図画像（`source` が `"yahoo"` の場合のみ）、詳細ページを開くボタンが付きます。
-また、通知の先頭に `@channel` が付き、チャンネル全員へ通知されます
+Slack・Discord では上記に加えて、震度に応じた色バー（震度6以上は赤、5クラスはオレンジ、震度4は黄）、
+震源地の地図画像（取得元が `"yahoo"` の場合のみ）、詳細ページへのリンクが付きます。
+また、通知の先頭に `@channel`（Discord は `@everyone`）が付き、チャンネル全員へ通知されます
 （`notifiers` の `mention` で変更可能）。
 
 ## make で一括セットアップ（推奨）
 
 手元の作業ディレクトリから、転送・設定・疎通確認・cron 登録までを `make` で行えます。
 
-### 1. `.env` を用意
+### 1. `config.json` を用意
 
-作業ディレクトリに `.env` を作成し、Webhook URL と接続先を書きます。
-接続先などの秘匿したい情報はすべてこのファイルにまとめます（`.gitignore` 対象です）。
+作業ディレクトリで `config.example.json` をコピーし、`notifiers` に通知先と Webhook URL を書きます
+（書き方は[通知先と取得元の設定](#通知先と取得元の設定)を参照）。`config.json` は `.gitignore` 対象です。
+
+```bash
+cp config.example.json config.json
+chmod 600 config.json
+```
+
+### 2. `.env` を用意
+
+作業ディレクトリに `.env` を作成し、接続先を書きます（`.gitignore` 対象です）。
 
 ```bash
 cat > .env <<'ENV'
-SLACK_WEBHOOK_URL=https://hooks.slack.com/services/XXX/YYY/ZZZ
 REMOTE_HOST=myserver
 REMOTE_DIR=/path/to/dn
 # REMOTE_NODE=/path/to/node
@@ -59,7 +68,6 @@ chmod 600 .env
 
 | キー | 必須 | 説明 |
 |---|---|---|
-| `SLACK_WEBHOOK_URL` | ○ | Slack の Incoming Webhook の URL |
 | `REMOTE_HOST` | ○ | 接続先。`~/.ssh/config` のホスト名か `ユーザー名@アドレス` |
 | `REMOTE_DIR` | ○ | サーバー上のインストール先 |
 | `REMOTE_NODE` | | サーバーの node の絶対パス。cron や ssh 経由で node が見つからない場合に指定する |
@@ -73,7 +81,7 @@ chmod 600 .env
   ssh-agent に読み込んでおきます。`make` は ssh を何度も呼ぶため、読み込んでいないとそのたびに
   パスフレーズを聞かれます。端末のない環境から実行した場合はログインに失敗します。
 
-### 2. 一括セットアップ
+### 3. 一括セットアップ
 
 ```bash
 make install
@@ -82,16 +90,16 @@ make install
 次の順に実行され、途中で失敗すればそこで止まります。
 
 1. `deploy` — プログラム一式を転送（構文チェック付き）
-2. `deploy-env` — `.env` を転送し、パーミッションを 600 にする（`REMOTE_HOST` など接続先の行は除く）
-3. `setup` — `logs/` の作成、`config.json` の用意、Node.js の確認
-4. `test-notify` — Slack へテスト通知を送り、疎通を確認
-5. `init` — 掲載中の地震を通知済みとして記録
+2. `deploy-config` — `config.json` を転送し、パーミッションを 600 にする（上書きの確認あり）
+3. `setup` — `logs/` の作成、`config.json` の確認、Node.js の確認
+4. `test-notify` — すべての通知先へテスト通知を送り、疎通を確認
+5. `init` — 掲載中の地震を、取得元ごとに通知済みとして記録
 6. `cron-install` — `checkIntervalMinutes` の間隔で crontab へ登録
 
-### 3. 稼働確認
+### 4. 稼働確認
 
 ```bash
-make status   # cron の登録状況、通知の閾値、最終チェック時刻
+make status   # cron の登録状況、通知先と取得元、取得元ごとの最終チェック時刻
 make logs     # 実行ログの末尾
 ```
 
@@ -103,7 +111,6 @@ make logs     # 実行ログの末尾
 |---|---|
 | `make install` | 転送から cron 登録まで一括で行う |
 | `make deploy` | プログラム一式を転送する（設定・状態・ログは対象外） |
-| `make deploy-env` | `.env` を転送する（接続先の行は除く） |
 | `make deploy-config` | `config.json` を転送する（上書き確認あり） |
 | `make setup` | 実行環境を整える |
 | `make test-notify` | テスト通知を送る |
@@ -120,13 +127,13 @@ make logs     # 実行ログの末尾
 
 ```bash
 make deploy-config && make cron-install   # チェック間隔を変えた場合
-make deploy-config                        # 閾値だけ変えた場合
+make deploy-config                        # 閾値・通知先・取得元を変えた場合
 make deploy                               # プログラムを修正した場合
 ```
 
 `REMOTE_HOST` を指定しない場合は「その場で実行するモード」になります。
 サーバーにログインして直接 `make setup` や `make status` を叩く使い方もできます
-（サーバーへ転送される `.env` には接続先の行が含まれないため、この動きになります）。
+（`.env` はサーバーへ転送されないため、サーバー上ではこの動きになります）。
 
 ```bash
 make shell    # または ssh <接続先> して cd <インストール先>
@@ -156,39 +163,32 @@ rsync -av --exclude node_modules --exclude state.json --exclude logs/ \
   ./earthquake/ <ユーザー>@<サーバー>:/path/to/dn/
 ```
 
-### 3. Slack の Incoming Webhook を用意
+### 3. 通知先の Webhook を用意
+
+**Slack の場合**
 
 1. https://api.slack.com/apps から「Create New App」→「From scratch」
 2. 「Incoming Webhooks」を On にする
 3. 「Add New Webhook to Workspace」で通知したいチャンネルを選ぶ
 4. 発行された `https://hooks.slack.com/services/...` を控える
 
+**Discord の場合**
+
+1. 通知したいチャンネルの「チャンネルの編集」→「連携サービス」→「ウェブフック」を開く
+2. 「新しいウェブフック」を作成する
+3. 「ウェブフックURLをコピー」で `https://discord.com/api/webhooks/...` を控える
+
 ### 4. 設定ファイルを作成
 
 ```bash
 cd /path/to/dn
 cp config.example.json config.json
+chmod 600 config.json
 ```
 
-Webhook URL は次のどちらかの方法で渡します。
-
-**方法A: `.env` に置く（推奨）**
-
-```bash
-echo 'SLACK_WEBHOOK_URL=https://hooks.slack.com/services/XXX/YYY/ZZZ' > .env
-chmod 600 .env
-```
-
-`config.json` の `webhookUrl` は `"${SLACK_WEBHOOK_URL}"` のままにしておきます。
-cron からは `run.sh` 経由で実行され、`.env` があれば自動的に読み込まれます。
-
-**方法B: `config.json` に直接書く**
-
-```json
-"webhookUrl": "https://hooks.slack.com/services/XXX/YYY/ZZZ"
-```
-
-`config.json` と `.env` は `.gitignore` 済みです。
+`notifiers` の各通知先の `webhookUrl` に、手順3で控えた URL を書きます
+（書き方は[通知先と取得元の設定](#通知先と取得元の設定)を参照）。
+`config.json` は `.gitignore` 済みです。
 
 ### 5. 通知先の疎通確認
 
@@ -197,11 +197,12 @@ cd /path/to/dn
 ./run.sh --test-notify
 ```
 
-Slack にテスト通知が届けば設定完了です。
+すべての通知先にテスト通知が届けば設定完了です。通知には、その通知先の取得元が表示されます。
 
 ### 6. 初期化
 
-現在ページに掲載されている地震をまとめて通知しないよう、初回に一度だけ実行します。
+現在掲載されている地震をまとめて通知しないよう、初回に一度だけ実行します。
+使われている取得元ごとに初期化されます。
 
 ```bash
 node check-earthquake.js --init
@@ -228,11 +229,12 @@ node check-earthquake.js --init
 
 | キー | 既定値 | 説明 |
 |---|---|---|
-| `source` | `"yahoo"` | 地震情報の取得元。`"yahoo"` または `"jma"`（[取得元を気象庁にする](#取得元を気象庁にする)を参照） |
-| `sourceUrl` | Yahoo!の地震情報ページ | `source` が `"yahoo"` のときに読むページ |
-| `jmaFeedUrl` | 気象庁の高頻度フィード（地震火山） | `source` が `"jma"` のときに読むフィード |
+| `source` | `"yahoo"` | 通知先で `source` を省略したときの取得元。`"yahoo"` または `"jma"` |
+| `sourceUrl` | Yahoo!の地震情報ページ | 取得元が `"yahoo"` のときに読むページ |
+| `jmaFeedUrl` | 気象庁の高頻度フィード（地震火山） | 取得元が `"jma"` のときに読むフィード |
 | `threshold` | `"4"` | この震度以上を通知する。`"1"`〜`"4"`, `"5弱"`, `"5強"`, `"6弱"`, `"6強"`, `"7"` |
 | `checkIntervalMinutes` | `10` | チェック間隔（分）。`install-cron.sh` がこの値で cron へ登録する |
+| `yahooIntervalMinutes` | `10` | Yahoo! を取得する最短の間隔（分）。前回の取得からこの時間が経つまで Yahoo! の取得を見送る。`0` で毎回取得する |
 | `fetchDetail` | `true` | 詳細ページも取得し、深さ・各地の震度・地図画像を通知に含める（`"yahoo"` のみ。`"jma"` では電文に含まれるため使わない） |
 | `maxNotificationsPerRun` | `5` | 1回の実行で個別通知する上限。超過分は1通にまとめる（余震連発時の対策） |
 | `maxCitiesInNotification` | `10` | 通知に載せる市区町村名の上限 |
@@ -240,42 +242,86 @@ node check-earthquake.js --init
 | `stateHistoryLimit` | `300` | 通知済みIDの保持件数 |
 | `timezone` | `"Asia/Tokyo"` | ログの時刻表示と cron に渡す TZ |
 | `requestTimeoutMs` | `15000` | HTTP リクエストのタイムアウト（ミリ秒） |
-| `notifiers` | Slack 1件 | 通知先の一覧。複数指定でき、`enabled: false` で個別に無効化できる |
+| `notifiers` | なし（必須） | 通知先の一覧。複数指定できる |
 
-Slack の通知先（`notifiers` の `type: "slack"`）では、次のキーを指定できます。
+通知先（`notifiers` の各要素）では、次のキーを指定できます。
 
 | キー | 既定値 | 説明 |
 |---|---|---|
-| `webhookUrl` | `"${SLACK_WEBHOOK_URL}"` | Incoming Webhook の URL |
+| `type` | なし（必須） | 通知先の種類。`"slack"`、`"discord"`、`"stdout"` のいずれか |
+| `name` | `type` の値 | ログやテスト通知に表示する名前。同じ種類の通知先が複数あるときに付けておくと見分けやすい |
+| `source` | トップレベルの `source` | この通知先へ届ける地震情報の取得元。`"yahoo"` または `"jma"` |
+| `enabled` | `true` | `false` にすると、その通知先だけ無効にできる |
+
+Slack の通知先（`type: "slack"`）では、さらに次のキーを指定できます。
+
+| キー | 既定値 | 説明 |
+|---|---|---|
+| `webhookUrl` | なし（必須） | Incoming Webhook の URL |
 | `username` | `"地震情報"` | 表示名 |
 | `iconEmoji` | `":earth_asia:"` | アイコン |
 | `mention` | `"channel"` | 通知の先頭に付けるメンション。`"channel"`（@channel）、`"here"`（@here）、`"everyone"`（@everyone）、`"none"`（付けない） |
 
+Discord の通知先（`type: "discord"`）では、さらに次のキーを指定できます。
+
+| キー | 既定値 | 説明 |
+|---|---|---|
+| `webhookUrl` | なし（必須） | Webhook の URL |
+| `username` | Webhook に設定した名前 | 表示名 |
+| `avatarUrl` | Webhook に設定したアイコン | アイコン画像の URL |
+| `mention` | `"everyone"` | 通知の先頭に付けるメンション。`"everyone"`（@everyone）、`"here"`（@here）、`"none"`（付けない） |
+
 `checkIntervalMinutes` は 60 未満、または 60 の倍数（24時間未満）を指定してください。
 それ以外の値は cron 式へ変換できないため `install-cron.sh` がエラーになります。
 
-## 取得元を気象庁にする
+## 通知先と取得元の設定
 
-`config.json` に次のように書きます。
+通知先ごとに `source` で取得元を選びます。次の例では、チャンネルAへ Yahoo! の情報を、
+チャンネルBへ気象庁の情報を送ります。同じ取得元の通知先を複数並べることもできます。
 
 ```json
 {
-  "source": "jma",
-  "checkIntervalMinutes": 1
+  "checkIntervalMinutes": 1,
+  "yahooIntervalMinutes": 10,
+  "notifiers": [
+    {
+      "name": "channel-a",
+      "type": "slack",
+      "source": "yahoo",
+      "webhookUrl": "https://hooks.slack.com/services/XXX/YYY/ZZZ"
+    },
+    {
+      "name": "channel-b",
+      "type": "slack",
+      "source": "jma",
+      "webhookUrl": "https://hooks.slack.com/services/AAA/BBB/CCC"
+    }
+  ]
 }
 ```
 
 変更後は `make deploy-config && make cron-install` で、サーバーの設定と cron の間隔を更新します。
 
+- 取得するのは、有効な通知先で使われている取得元だけです。
+- 通知済みの記録は取得元ごとに持ちます。Yahoo! 側で通知した地震も、気象庁側の通知先へは別に通知されます。
+- 新しく使い始めた取得元は、最初の実行で掲載中の地震を通知済みとして記録するだけで、通知は送りません
+  （`notifyOnFirstRun` が `false` の場合）。
+- 片方の取得元で取得に失敗しても、もう片方の通知は続けます。
+- 同じ取得元の通知先のうち1つでも送信に失敗すると、その地震は次回の実行で同じ取得元の通知先すべてへ再送されます。
+- 旧バージョンの `state.json`（取得元が1つだった頃の形式）は、トップレベルの `source` の記録として自動で引き継ぎます。
+
+### 気象庁（`"jma"`）を使うときの注意
+
 - **チェック間隔は1〜2分にしてください。** 高頻度フィードは毎分更新されますが、
   載るのは直近10分ほどの電文だけです。間隔が長いと地震を取りこぼします。
+  Yahoo! と併用する場合も、Yahoo! は `yahooIntervalMinutes`（既定10分）ごとにしか取得しないため、
+  Yahoo! への負荷は増えません。
 - 読むのは「震源・震度に関する情報」（VXSE53）だけです。地震から数分後に発表されます。
   「震度速報」（VXSE51）は使いません。
 - 訓練・試験の電文は通知しません。同じ地震の続報や訂正は、最初の1回だけ通知します。
   取り消された地震は通知しません。
 - 通知に地図画像は付きません。「詳細を見る」のリンク先は、気象庁の地震情報の地図ページです。
-- 地震IDには電文の `EventID` を使います。これは Yahoo! の詳細ページURLの14桁と同じ値なので、
-  取得元を切り替えても同じ地震を二重に通知することはありません。
+- 地震IDには電文の `EventID` を使います。これは Yahoo! の詳細ページURLの14桁と同じ値です。
 
 ## コマンド
 
@@ -291,15 +337,17 @@ EQ_DEBUG=1 node check-earthquake.js    # デバッグログとスタックトレ
 
 ## 動作の流れ
 
-1. 取得元から地震情報を読み取る
+以下を、通知先で使われている取得元ごとに行います。
+
+1. 取得元から地震情報を読み取る（`"yahoo"` は前回の取得から `yahooIntervalMinutes` 分経っていなければ見送る）
    - `"yahoo"`: 一覧ページの「地震の履歴」テーブルから10件程度を読み取る。
      詳細ページURLに含まれる14桁の数値（例 `20260823224502`）を地震の一意IDとして扱う
    - `"jma"`: 高頻度フィードから「震源・震度に関する情報」の電文を取得して読み取る。
      電文の `EventID`（同じく14桁）を地震の一意IDとして扱う
-2. `state.json` に未記録かつ `threshold` 以上の地震を通知対象にする
+2. `state.json` のその取得元の記録に未記録で、かつ `threshold` 以上の地震を通知対象にする
 3. `"yahoo"` の場合は、対象のみ詳細ページを追加取得する（サイトへの負荷を抑えるため）
-4. 通知を送る
-5. すべての通知先へ送信できたものだけ通知済みとして記録する
+4. その取得元を選んだ通知先へ通知を送る
+5. それらすべての通知先へ送信できたものだけ通知済みとして記録する
    （送信に失敗した地震は記録されないため、次回の実行で再送されます）
 
 ## ログ
@@ -324,24 +372,29 @@ CONF
 
 `src/notifiers/` に1ファイル追加して登録するだけで拡張できます。
 
+以下は、JSON の `{ "text": "..." }` を受け付ける架空のチャットサービスへ送る例です。
+実装の参考には `src/notifiers/slack.js` と `src/notifiers/discord.js` も使えます。
+
 1. `src/notifiers/base.js` の `Notifier` を継承したクラスを作る
 
 ```js
-// src/notifiers/discord.js
+// src/notifiers/mychat.js
 import { Notifier } from './base.js';
 import { toPlainText } from '../formatter.js';
 
-export class DiscordNotifier extends Notifier {
+export class MyChatNotifier extends Notifier {
   validate() {
-    if (!this.options.webhookUrl) throw new Error('discord: webhookUrl が未設定です。');
+    if (!this.options.webhookUrl) throw new Error('mychat: webhookUrl が未設定です。');
   }
 
   async send(notification) {
-    await fetch(this.options.webhookUrl, {
+    const response = await fetch(this.options.webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: toPlainText(notification) }),
+      body: JSON.stringify({ text: toPlainText(notification) }),
     });
+    // 例外を投げると、その地震は次回の実行で再送される
+    if (!response.ok) throw new Error(`mychat: 送信に失敗しました (HTTP ${response.status})`);
   }
 }
 ```
@@ -351,15 +404,16 @@ export class DiscordNotifier extends Notifier {
 ```js
 const NOTIFIER_TYPES = {
   slack: SlackNotifier,
+  discord: DiscordNotifier,
   stdout: StdoutNotifier,
-  discord: DiscordNotifier,  // 追加
+  mychat: MyChatNotifier,  // 追加
 };
 ```
 
 3. `config.json` の `notifiers` に追記する
 
 ```json
-{ "type": "discord", "enabled": true, "webhookUrl": "${DISCORD_WEBHOOK_URL}" }
+{ "name": "mychat-jma", "type": "mychat", "source": "jma", "webhookUrl": "https://mychat.example.com/hooks/..." }
 ```
 
 `send()` が受け取る通知内容（`src/formatter.js` の `buildNotification()` が返すもの）は
@@ -374,35 +428,36 @@ const NOTIFIER_TYPES = {
 | `url` | 詳細ページのURL |
 | `color` | 震度に応じた色（`#c0192b` など） |
 | `caution` | 震度5以上のときの注意文（それ以外は `null`） |
-| `imageUrl` | 震源地の地図画像URL（`"jma"` の場合はなし） |
+| `imageUrl` | 震源地の地図画像URL（取得元が `"jma"` の場合はなし） |
 
 ## 構成
 
 ```
 .
 ├── check-earthquake.js     エントリポイント（cron から実行）
-├── config.json             設定（.gitignore 対象。example からコピーして作る）
+├── config.json             設定と Webhook URL（.gitignore 対象。example からコピーして作る）
 ├── config.example.json     設定のひな形
-├── .env                    Webhook URL と接続先（.gitignore 対象）
+├── .env                    接続先（.gitignore 対象）
 ├── Makefile                デプロイ・運用コマンド
 ├── install-cron.sh         crontab への登録・解除
-├── state.json              通知済みの地震ID（自動生成）
+├── state.json              取得元ごとの通知済みの地震ID（自動生成）
 ├── logs/check.log          cron 実行ログ
 └── src/
     ├── config.js           設定の読み込みと検証、${ENV} の展開
     ├── scraper.js          ページの取得とHTML解析（Yahoo!）
     ├── intensity.js        震度の比較（5弱 < 5強 < 6弱 …）と絵文字・色
     ├── formatter.js        通知内容の組み立て（通知先に依存しない中間表現）
-    ├── state.js            通知済みIDの保存
+    ├── state.js            通知済みIDの保存（取得元ごと）
     ├── logger.js           タイムスタンプ付きログ
     ├── sources/
-    │   ├── index.js        取得元のファクトリ（config の source で切り替え）
+    │   ├── index.js        取得元のファクトリ（通知先の source で切り替え）
     │   ├── yahoo.js        Yahoo!天気・災害
     │   └── jma.js          気象庁の高頻度フィードと電文の解析
     └── notifiers/
         ├── index.js        通知先のファクトリ（追加時はここに登録）
         ├── base.js         通知先の共通インターフェース
         ├── slack.js        Slack Incoming Webhook
+        ├── discord.js      Discord Webhook
         └── stdout.js       標準出力（動作確認・実装の雛形）
 ```
 

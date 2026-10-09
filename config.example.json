@@ -1,6 +1,7 @@
 {
   "threshold": "4",
-  "checkIntervalMinutes": 10,
+  "checkIntervalMinutes": 1,
+  "yahooIntervalMinutes": 10,
 
   "source": "yahoo",
   "sourceUrl": "https://typhoon.yahoo.co.jp/weather/jp/earthquake/",
@@ -16,12 +17,33 @@
 
   "notifiers": [
     {
+      "name": "yahoo-channel",
       "type": "slack",
+      "source": "yahoo",
       "enabled": true,
-      "webhookUrl": "${SLACK_WEBHOOK_URL}",
+      "webhookUrl": "https://hooks.slack.com/services/XXX/YYY/ZZZ",
       "username": "地震情報",
       "iconEmoji": ":earth_asia:",
       "mention": "channel"
+    },
+    {
+      "name": "jma-channel",
+      "type": "slack",
+      "source": "jma",
+      "enabled": true,
+      "webhookUrl": "https://hooks.slack.com/services/AAA/BBB/CCC",
+      "username": "地震情報（気象庁）",
+      "iconEmoji": ":earth_asia:",
+      "mention": "channel"
+    },
+    {
+      "name": "discord-jma",
+      "type": "discord",
+      "source": "jma",
+      "enabled": false,
+      "webhookUrl": "https://discord.com/api/webhooks/000000000000000000/XXXXXXXX",
+      "username": "地震情報（気象庁）",
+      "mention": "everyone"
     }
   ]
 }

@@ -4,11 +4,13 @@
  */
 
 import { logger } from '../logger.js';
+import { DiscordNotifier } from './discord.js';
 import { SlackNotifier } from './slack.js';
 import { StdoutNotifier } from './stdout.js';
 
 const NOTIFIER_TYPES = {
   slack: SlackNotifier,
+  discord: DiscordNotifier,
   stdout: StdoutNotifier,
 };
 
@@ -18,16 +20,18 @@ const NOTIFIER_TYPES = {
  * @returns {import('./base.js').Notifier[]}
  */
 export function createNotifiers(config, { dryRun = false } = {}) {
+  const entries = config.notifiers.filter((entry) => entry.enabled !== false);
+
   if (dryRun) {
     logger.info('ドライラン: 実際の通知は行わず、内容を標準出力に表示します。');
-    return [new StdoutNotifier({ type: 'stdout' })];
+    // 取得元ごとに1つずつ用意し、同じ内容が通知先の数だけ表示されないようにする
+    const sources = [...new Set(entries.map((entry) => entry.source))];
+    return sources.map((source) => new StdoutNotifier({ type: 'stdout', name: `stdout(${source})`, source }));
   }
 
   const notifiers = [];
 
-  for (const entry of config.notifiers) {
-    if (entry.enabled === false) continue;
-
+  for (const entry of entries) {
     const NotifierClass = NOTIFIER_TYPES[entry.type];
     if (!NotifierClass) {
       throw new Error(

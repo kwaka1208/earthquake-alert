@@ -29,9 +29,6 @@ REMOTE_NODE ?= node
 # 接続先などの個人設定は .env に置く（存在しなくてもエラーにしない）
 -include .env
 
-# deploy-env でサーバーへ転送しない .env の行（接続先の設定）
-ENV_DEPLOY_KEYS = ^[[:space:]]*(export[[:space:]]+)?(REMOTE_HOST|REMOTE_DIR|REMOTE_NODE|SSH_OPTS)[[:space:]]*=
-
 # サーバー側の設定・状態・ログは転送しない（上書きして壊さないため）
 RSYNC_EXCLUDES = \
 	--exclude .git \
@@ -60,7 +57,7 @@ RUN_NODE = NODE_BIN=$(REMOTE_NODE) ./run.sh
 
 .DEFAULT_GOAL := help
 .NOTPARALLEL:
-.PHONY: help check dry-run deploy deploy-env deploy-config setup test-notify \
+.PHONY: help check dry-run deploy deploy-config setup test-notify \
         init install cron-install cron-uninstall status logs logs-follow \
         shell clean require-remote
 
@@ -98,22 +95,18 @@ deploy: require-remote check ## プログラム一式をサーバーへ転送す
 	@$(RSYNC) -az --itemize-changes $(RSYNC_EXCLUDES) ./ $(REMOTE_HOST):$(REMOTE_DIR)/
 	@echo "==> 転送しました（config.json / state.json / .env / ログは対象外）"
 
-deploy-env: require-remote ## .env（Webhook URL）をサーバーへ転送する（接続先の行は除く）
-	@if [ -f .env ]; then \
-		echo "==> .env を転送します（接続先の設定は除外）"; \
-		grep -Ev '$(ENV_DEPLOY_KEYS)' .env \
-			| $(SSH) $(SSH_OPTS) $(REMOTE_HOST) 'umask 077 && cat > $(REMOTE_DIR)/.env && chmod 600 $(REMOTE_DIR)/.env'; \
-	else \
-		echo "==> ローカルに .env がないため転送をスキップします"; \
-		echo "    サーバー側に用意する場合: make shell して .env を作成してください"; \
-	fi
-
+# config.json には Webhook URL が入るため、サーバー側では本人だけが読めるようにする。
+# macOS 標準の rsync は --chmod に対応していないため、ssh で直接書き込む
+# （一時ファイルに書いてから置き換え、転送が途中で切れても設定を壊さない）
 deploy-config: require-remote ## config.json をサーバーへ転送する（上書き確認あり）
+	@[ -f config.json ] || { echo "エラー: config.json がありません。config.example.json をコピーして作成してください。" >&2; exit 1; }
 	@echo "サーバーの設定を上書きします: $(REMOTE_HOST):$(REMOTE_DIR)/config.json"
 	@printf "続行しますか? [y/N] "; read ans; \
 		[ "$$ans" = "y" ] || [ "$$ans" = "Y" ] || { echo "中止しました。"; exit 1; }
-	@$(RSYNC) -az config.json $(REMOTE_HOST):$(REMOTE_DIR)/config.json
-	@echo "==> config.json を転送しました。"
+	@$(SSH) $(SSH_OPTS) $(REMOTE_HOST) \
+		'umask 077 && cat > $(REMOTE_DIR)/config.json.tmp && chmod 600 $(REMOTE_DIR)/config.json.tmp && mv $(REMOTE_DIR)/config.json.tmp $(REMOTE_DIR)/config.json' \
+		< config.json
+	@echo "==> config.json を転送しました（パーミッション 600）。"
 
 # ------------------------------------------------------- サーバー側のセットアップ
 
@@ -121,6 +114,7 @@ setup: ## 実行環境を整える（logs作成・config.json用意・node確認
 	@echo "==> セットアップ: $(WHERE)"
 	@$(call run,mkdir -p logs; \
 		[ -f config.json ] || { cp config.example.json config.json; echo "config.json を作成しました。"; }; \
+		chmod 600 config.json; \
 		chmod +x check-earthquake.js install-cron.sh run.sh; \
 		printf "Node.js: "; $(REMOTE_NODE) -v)
 
@@ -140,7 +134,7 @@ cron-uninstall: ## crontab から登録を削除する
 	@echo "==> cron 削除: $(WHERE)"
 	@$(call run,./install-cron.sh --uninstall)
 
-install: deploy deploy-env setup test-notify init cron-install ## 転送からcron登録まで一括で行う
+install: deploy deploy-config setup test-notify init cron-install ## 転送からcron登録まで一括で行う
 	@echo ""
 	@echo "セットアップが完了しました。"
 	@echo "  稼働状況の確認: make status"

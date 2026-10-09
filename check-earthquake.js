@@ -2,8 +2,9 @@
 /**
  * 地震情報チェッカー（cron から定期実行するエントリポイント）
  *
- * 設定した取得元（Yahoo!天気・災害 / 気象庁の高頻度フィード）から地震情報を取得し、
+ * 通知先ごとに設定した取得元（Yahoo!天気・災害 / 気象庁の高頻度フィード）から地震情報を取得し、
  * 設定した震度以上の地震のうち、まだ通知していないものを Slack などへ通知する。
+ * 取得元は通知先で使われているものだけを取得し、通知済みの記録も取得元ごとに持つ。
  *
  * 使い方:
  *   node check-earthquake.js                 通常実行（cron から呼ぶのはこれ）
@@ -21,7 +22,10 @@ import { meetsThreshold } from './src/intensity.js';
 import { logger, setLoggerTimeZone } from './src/logger.js';
 import { createNotifiers } from './src/notifiers/index.js';
 import { createSource } from './src/sources/index.js';
-import { loadState, saveState } from './src/state.js';
+import { emptySourceState, loadState, saveState } from './src/state.js';
+
+/** cron の起動時刻は数秒ずれるため、取得間隔の判定に余裕を持たせる */
+const INTERVAL_TOLERANCE_MS = 30 * 1000;
 
 function parseArgs(argv) {
   const args = { dryRun: false, init: false, testNotify: false, status: false, configPath: null };
@@ -80,93 +84,138 @@ async function main() {
   const config = loadConfig(args.configPath);
   setLoggerTimeZone(config.timezone);
 
-  const source = createSource(config);
-
   if (args.status) {
-    printStatus(config, source);
+    printStatus(config);
     return;
   }
 
+  const groups = groupBySource(createNotifiers(config, { dryRun: args.dryRun }));
+
   if (args.testNotify) {
-    await runTestNotify(config, source, args);
+    await runTestNotify(config, groups);
     return;
   }
 
   const statePath = resolvePath(config.stateFile);
-  const state = loadState(statePath);
+  const state = loadState(statePath, config.source);
+
+  for (const [name, notifiers] of groups) {
+    const source = createSource(name, config);
+    state.sources[name] ??= emptySourceState();
+
+    try {
+      await checkSource(source, notifiers, state.sources[name], config, args);
+    } catch (error) {
+      // 片方の取得元が失敗しても、もう片方の通知は止めない
+      logger.error(`[${source.label}] 処理に失敗しました:`, error.message ?? error);
+      if (process.env.EQ_DEBUG) logger.error(error);
+      process.exitCode = 1;
+    }
+
+    saveState(statePath, state, config.stateHistoryLimit);
+  }
+
+  logger.info('処理を終了しました。');
+}
+
+/** 通知先を取得元ごとにまとめる */
+function groupBySource(notifiers) {
+  const groups = new Map();
+  for (const notifier of notifiers) {
+    if (!groups.has(notifier.source)) groups.set(notifier.source, []);
+    groups.get(notifier.source).push(notifier);
+  }
+  return groups;
+}
+
+/**
+ * 1つの取得元について、取得から通知までを行う。
+ * 結果は sourceState（state.json の取得元1つ分）へ書き戻す。
+ */
+async function checkSource(source, notifiers, sourceState, config, args) {
+  const prefix = `[${source.label}]`;
+
+  if (!args.init && !args.dryRun && isTooSoon(source, sourceState)) {
+    logger.info(`${prefix} 前回の取得から${source.minIntervalMinutes}分経っていないため、今回は取得しません。`);
+    return;
+  }
 
   logger.info(
-    `地震情報を確認します（取得元: ${source.label} / 閾値: 震度${config.threshold} / 通知済み: ${state.notifiedIds.length}件）`,
+    `${prefix} 地震情報を確認します（閾値: 震度${config.threshold} / 通知済み: ${sourceState.notifiedIds.length}件`
+      + ` / 通知先: ${notifiers.map((n) => n.name).join(', ')}）`,
   );
 
+  // 取得間隔の判定に使うため、処理の終了時刻ではなく取得の開始時刻を記録する
+  const checkedAt = new Date().toISOString();
   const quakes = await source.fetchQuakes();
-  logger.info(`${source.label}から ${quakes.length} 件の地震を取得しました。`);
+  logger.info(`${prefix} ${quakes.length} 件の地震を取得しました。`);
 
-  const notifiedIds = new Set(state.notifiedIds);
+  const notifiedIds = new Set(sourceState.notifiedIds);
+  const commit = () => Object.assign(sourceState, {
+    initialized: true,
+    lastCheckedAt: checkedAt,
+    notifiedIds: [...notifiedIds],
+  });
+
+  // 初回実行 or --init: 既存の地震をまとめて通知してしまわないよう、記録だけ行う
+  if (args.init || (!sourceState.initialized && !config.notifyOnFirstRun)) {
+    for (const quake of quakes) notifiedIds.add(quake.id);
+    commit();
+    logger.info(`${prefix} 初期化しました。掲載中の ${quakes.length} 件を通知済みとして記録し、通知は行いませんでした。`);
+    return;
+  }
 
   // 閾値以上かつ未通知のものだけを対象にする
   const targets = quakes
     .filter((q) => !notifiedIds.has(q.id))
     .filter((q) => meetsThreshold(q.maxIntensity, config.threshold));
 
-  // 初回実行 or --init: 既存の地震をまとめて通知してしまわないよう、記録だけ行う
-  if (args.init || (!state.initialized && !config.notifyOnFirstRun)) {
-    for (const quake of quakes) notifiedIds.add(quake.id);
-    saveState(
-      statePath,
-      { ...state, initialized: true, lastCheckedAt: new Date().toISOString(), notifiedIds: [...notifiedIds] },
-      config.stateHistoryLimit,
-    );
-    logger.info(`初期化しました。掲載中の ${quakes.length} 件を通知済みとして記録し、通知は行いませんでした。`);
-    return;
-  }
-
   if (targets.length === 0) {
-    logger.info('通知対象の地震はありませんでした。');
-    saveState(
-      statePath,
-      { ...state, initialized: true, lastCheckedAt: new Date().toISOString(), notifiedIds: [...notifiedIds] },
-      config.stateHistoryLimit,
-    );
+    logger.info(`${prefix} 通知対象の地震はありませんでした。`);
+    commit();
     return;
   }
 
-  logger.info(`通知対象: ${targets.length} 件`);
+  logger.info(`${prefix} 通知対象: ${targets.length} 件`);
 
   // 大量発生時は新しいものを優先して個別通知し、残りは1通にまとめる
   const sortedByNewest = [...targets].sort((a, b) => b.id.localeCompare(a.id));
   const detailed = sortedByNewest.slice(0, config.maxNotificationsPerRun).reverse();
   const overflow = sortedByNewest.slice(config.maxNotificationsPerRun);
 
-  const notifiers = createNotifiers(config, { dryRun: args.dryRun });
+  // 途中で例外が起きても、送信済みの地震は通知済みとして残す（二重通知を防ぐ）
+  try {
+    for (const quake of detailed) {
+      if (config.fetchDetail && source.fetchDetail) {
+        quake.detail = await fetchDetailSafely(quake, source);
+      }
 
-  for (const quake of detailed) {
-    if (config.fetchDetail && source.fetchDetail) {
-      quake.detail = await fetchDetailSafely(quake, source);
+      const notification = buildNotification(quake, config, source);
+      const delivered = await deliver(notifiers, notification, quake.id);
+
+      // 全通知先へ送れたものだけ通知済みにする（失敗分は次回の実行で再試行される）
+      if (delivered) notifiedIds.add(quake.id);
     }
 
-    const notification = buildNotification(quake, config, source);
-    const delivered = await deliver(notifiers, notification, quake.id);
-
-    // 全通知先へ送れたものだけ通知済みにする（失敗分は次回の実行で再試行される）
-    if (delivered) notifiedIds.add(quake.id);
-  }
-
-  if (overflow.length > 0) {
-    logger.info(`個別通知の上限（${config.maxNotificationsPerRun}件）を超えた ${overflow.length} 件はまとめて通知します。`);
-    const notice = buildOverflowNotice(overflow, config.threshold, source);
-    if (await deliver(notifiers, notice, 'overflow')) {
-      for (const quake of overflow) notifiedIds.add(quake.id);
+    if (overflow.length > 0) {
+      logger.info(
+        `${prefix} 個別通知の上限（${config.maxNotificationsPerRun}件）を超えた ${overflow.length} 件はまとめて通知します。`,
+      );
+      const notice = buildOverflowNotice(overflow, config.threshold, source);
+      if (await deliver(notifiers, notice, 'overflow')) {
+        for (const quake of overflow) notifiedIds.add(quake.id);
+      }
     }
+  } finally {
+    commit();
   }
+}
 
-  saveState(
-    statePath,
-    { ...state, initialized: true, lastCheckedAt: new Date().toISOString(), notifiedIds: [...notifiedIds] },
-    config.stateHistoryLimit,
-  );
-
-  logger.info('処理を終了しました。');
+/** 取得元に最短の取得間隔があり、前回の取得からその時間が経っていなければ true */
+function isTooSoon(source, sourceState) {
+  if (!source.minIntervalMinutes || !sourceState.lastCheckedAt) return false;
+  const elapsedMs = Date.now() - Date.parse(sourceState.lastCheckedAt);
+  return elapsedMs < source.minIntervalMinutes * 60 * 1000 - INTERVAL_TOLERANCE_MS;
 }
 
 /** 詳細ページの取得失敗で通知そのものを止めないよう、失敗しても一覧の情報で通知を続ける */
@@ -189,11 +238,11 @@ async function deliver(notifiers, notification, id) {
     .filter(({ result }) => result.status === 'rejected');
 
   for (const { result, notifier } of failures) {
-    logger.error(`通知に失敗しました (${notifier.type}, id=${id}):`, result.reason?.message ?? result.reason);
+    logger.error(`通知に失敗しました (${notifier.name}, id=${id}):`, result.reason?.message ?? result.reason);
   }
 
   if (failures.length === 0) {
-    logger.info(`通知しました (id=${id}): ${notification.title}`);
+    logger.info(`通知しました (${notifiers.map((n) => n.name).join(', ')}, id=${id}): ${notification.title}`);
     return true;
   }
 
@@ -201,52 +250,71 @@ async function deliver(notifiers, notification, id) {
 }
 
 /** 現在の設定と状態を表示する（運用時の確認用） */
-function printStatus(config, source) {
+function printStatus(config) {
   const statePath = resolvePath(config.stateFile);
-  const enabled = config.notifiers.filter((n) => n.enabled !== false).map((n) => n.type);
+  const enabled = config.notifiers.filter((n) => n.enabled !== false);
+  const sourceNames = [...new Set(enabled.map((n) => n.source))];
+  const labels = Object.fromEntries(sourceNames.map((name) => [name, createSource(name, config).label]));
+
+  let interval = `${config.checkIntervalMinutes}分ごと`;
+  if (sourceNames.includes('yahoo') && config.yahooIntervalMinutes > config.checkIntervalMinutes) {
+    interval += `（Yahoo!天気・災害は${config.yahooIntervalMinutes}分ごと）`;
+  }
 
   const lines = [
-    `取得元      : ${source.label}（${source.name}）`,
     `通知の閾値  : 震度${config.threshold}以上`,
-    `チェック間隔: ${config.checkIntervalMinutes}分ごと`,
-    `通知先      : ${enabled.join(', ')}`,
+    `チェック間隔: ${interval}`,
+    '通知先      :',
+    ...enabled.map((n) => `  - ${n.name ?? n.type}（${n.type} / 取得元: ${labels[n.source]}）`),
     `設定ファイル: ${config.configPath}`,
   ];
 
   if (!existsSync(statePath)) {
     lines.push('状態        : 未初期化（--init を実行してください）');
   } else {
-    const state = loadState(statePath);
-    lines.push(
-      `最終チェック: ${state.lastCheckedAt ?? 'なし'}`,
-      `通知済み件数: ${state.notifiedIds.length}件`,
-    );
+    const state = loadState(statePath, config.source);
+    lines.push('状態        :');
+    for (const name of sourceNames) {
+      const sourceState = state.sources[name];
+      lines.push(
+        sourceState?.initialized
+          ? `  - ${labels[name]}: 最終チェック ${sourceState.lastCheckedAt ?? 'なし'} / 通知済み ${sourceState.notifiedIds.length}件`
+          : `  - ${labels[name]}: 未初期化（次回の実行か --init で初期化されます）`,
+      );
+    }
   }
 
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
-/** 通知先の設定が正しいかを確認するためのダミー通知 */
-async function runTestNotify(config, source, args) {
-  const notifiers = createNotifiers(config, { dryRun: args.dryRun });
-  const notification = {
-    title: '✅ テスト通知（地震情報チェッカー）',
-    subtitle: 'この通知が届いていれば、通知先の設定は正しく動作しています。',
-    summary: 'この通知が届いていれば、通知先の設定は正しく動作しています。',
-    url: source.pageUrl,
-    emoji: '✅',
-    color: '#2eb886',
-    caution: null,
-    fields: [
-      { label: '取得元', displayLabel: '📡 取得元', value: source.label },
-      { label: '通知の閾値', displayLabel: '📈 通知の閾値', value: `震度${config.threshold}以上` },
-      { label: 'チェック間隔', displayLabel: '🕒 チェック間隔', value: `${config.checkIntervalMinutes}分ごと` },
-      { label: '通知先', displayLabel: '📣 通知先', value: notifiers.map((n) => n.type).join(', ') },
-    ],
-    footer: source.label,
-  };
+/** 通知先の設定が正しいかを確認するためのダミー通知（各通知先へ、その取得元の名前を載せて送る） */
+async function runTestNotify(config, groups) {
+  let ok = true;
 
-  if (await deliver(notifiers, notification, 'test')) {
+  for (const [name, notifiers] of groups) {
+    const source = createSource(name, config);
+    const interval = Math.max(config.checkIntervalMinutes, source.minIntervalMinutes ?? 0);
+    const notification = {
+      title: '✅ テスト通知（地震情報チェッカー）',
+      subtitle: 'この通知が届いていれば、通知先の設定は正しく動作しています。',
+      summary: 'この通知が届いていれば、通知先の設定は正しく動作しています。',
+      url: source.pageUrl,
+      emoji: '✅',
+      color: '#2eb886',
+      caution: null,
+      fields: [
+        { label: '取得元', displayLabel: '📡 取得元', value: source.label },
+        { label: '通知の閾値', displayLabel: '📈 通知の閾値', value: `震度${config.threshold}以上` },
+        { label: 'チェック間隔', displayLabel: '🕒 チェック間隔', value: `${interval}分ごと` },
+        { label: '通知先', displayLabel: '📣 通知先', value: notifiers.map((n) => n.name).join(', ') },
+      ],
+      footer: source.label,
+    };
+
+    if (!(await deliver(notifiers, notification, 'test'))) ok = false;
+  }
+
+  if (ok) {
     logger.info('テスト通知に成功しました。');
   } else {
     process.exitCode = 1;

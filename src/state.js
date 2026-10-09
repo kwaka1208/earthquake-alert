@@ -1,35 +1,57 @@
 /**
  * 通知済みの地震IDを保存し、同じ地震を繰り返し通知しないようにする。
  * 保存先は単純なJSONファイル（cron 実行のたびに読み書きする）。
+ *
+ * 取得元が違っても地震IDは同じ値になるため、通知済みの記録は取得元ごとに分けて持つ。
+ * （分けないと、Yahoo! 側で通知した地震が気象庁側の通知先へ届かなくなる）
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-const EMPTY_STATE = {
-  version: 1,
-  initialized: false,
-  lastCheckedAt: null,
-  notifiedIds: [],
-};
+const STATE_VERSION = 2;
 
-export function loadState(path) {
-  if (!existsSync(path)) return { ...EMPTY_STATE, notifiedIds: [] };
+/** 取得元1つ分の状態 */
+export function emptySourceState() {
+  return { initialized: false, lastCheckedAt: null, notifiedIds: [] };
+}
 
+/** 旧形式から引き継ぐ場合もあるため、取得元1つ分の項目だけを取り出す */
+function normalizeSourceState(value) {
+  return {
+    initialized: value?.initialized === true,
+    lastCheckedAt: value?.lastCheckedAt ?? null,
+    notifiedIds: Array.isArray(value?.notifiedIds) ? value.notifiedIds : [],
+  };
+}
+
+/**
+ * @param {string} path
+ * @param {string} legacySource 旧形式（取得元が1つだった頃）の記録を引き継ぐ取得元
+ * @returns {{version: number, sources: Record<string, {initialized: boolean, lastCheckedAt: string|null, notifiedIds: string[]}>}}
+ */
+export function loadState(path, legacySource) {
+  if (!existsSync(path)) return { version: STATE_VERSION, sources: {} };
+
+  let parsed;
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf-8'));
-    return {
-      ...EMPTY_STATE,
-      ...parsed,
-      notifiedIds: Array.isArray(parsed.notifiedIds) ? parsed.notifiedIds : [],
-    };
+    parsed = JSON.parse(readFileSync(path, 'utf-8'));
   } catch (error) {
-    // 壊れた状態ファイルで停止させず、初回扱いに戻して動作を継続する
     throw new Error(
       `状態ファイルの読み込みに失敗しました: ${path}\n${error.message}\n`
         + '内容を確認するか、ファイルを削除して --init で作り直してください。',
     );
   }
+
+  // 旧形式（トップレベルに notifiedIds）は、当時の取得元の記録として引き継ぐ
+  if (!parsed.sources) {
+    return { version: STATE_VERSION, sources: { [legacySource]: normalizeSourceState(parsed) } };
+  }
+
+  const sources = Object.fromEntries(
+    Object.entries(parsed.sources).map(([name, value]) => [name, normalizeSourceState(value)]),
+  );
+  return { version: STATE_VERSION, sources };
 }
 
 /** 書き込み途中の中断で状態ファイルが壊れないよう、一時ファイル経由で保存する */
@@ -37,13 +59,18 @@ export function saveState(path, state, historyLimit = 300) {
   const dir = dirname(path);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
-  const trimmed = {
-    ...state,
-    // 新しいID（数値として大きい）を優先して保持する
-    notifiedIds: [...new Set(state.notifiedIds)].sort().slice(-historyLimit),
-  };
+  const sources = Object.fromEntries(
+    Object.entries(state.sources).map(([name, value]) => [
+      name,
+      {
+        ...value,
+        // 新しいID（数値として大きい）を優先して保持する
+        notifiedIds: [...new Set(value.notifiedIds)].sort().slice(-historyLimit),
+      },
+    ]),
+  );
 
   const tmpPath = `${path}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(trimmed, null, 2)}\n`, 'utf-8');
+  writeFileSync(tmpPath, `${JSON.stringify({ version: STATE_VERSION, sources }, null, 2)}\n`, 'utf-8');
   renameSync(tmpPath, path);
 }

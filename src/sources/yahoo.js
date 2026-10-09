@@ -13,6 +13,7 @@ export function createYahooSource(config) {
     label: 'Yahoo!天気・災害',
     pageUrl: config.sourceUrl,
     listUrl: 'https://typhoon.yahoo.co.jp/weather/jp/earthquake/list/',
+    minIntervalMinutes: config.yahooIntervalMinutes,
 
     async fetchQuakes() {
       return parseList(await fetchHtml(config.sourceUrl, fetchOptions));

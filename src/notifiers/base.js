@@ -11,6 +11,10 @@ export class Notifier {
   constructor(options = {}) {
     this.options = options;
     this.type = options.type ?? 'unknown';
+    // 同じ type の通知先が複数あってもログで見分けられるよう、name で呼び分ける
+    this.name = options.name ?? this.type;
+    // この通知先へ届ける地震情報の取得元（yahoo / jma）
+    this.source = options.source;
   }
 
   /** 設定不足などを起動時に検出する。問題があれば例外を投げる */

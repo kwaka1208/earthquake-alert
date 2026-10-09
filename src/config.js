@@ -10,11 +10,12 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { assertValidIntensity } from './intensity.js';
+import { SOURCE_NAMES } from './sources/index.js';
 
 export const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const DEFAULT_CONFIG = {
-  // 地震情報の取得元（yahoo: Yahoo!天気・災害 / jma: 気象庁の高頻度フィード）
+  // 通知先で source を省略したときの取得元（yahoo: Yahoo!天気・災害 / jma: 気象庁の高頻度フィード）
   source: 'yahoo',
 
   // source が yahoo のときの監視対象ページ
@@ -28,6 +29,9 @@ const DEFAULT_CONFIG = {
 
   // cron へ登録する実行間隔（分）。install-cron.sh がこの値を参照する
   checkIntervalMinutes: 10,
+
+  // Yahoo! を取得する最短の間隔（分）。jma に合わせて cron を短くしても Yahoo! へは負荷をかけない
+  yahooIntervalMinutes: 10,
 
   // 1回の実行で個別通知する最大件数。超過分はまとめて1通で知らせる（余震連発時のスパム防止）
   maxNotificationsPerRun: 5,
@@ -49,18 +53,9 @@ const DEFAULT_CONFIG = {
   requestTimeoutMs: 15000,
   userAgent: 'earthquake-notifier/1.0 (+https://typhoon.yahoo.co.jp/weather/jp/earthquake/)',
 
-  // 通知先。type ごとに src/notifiers/ の実装が対応する
-  notifiers: [
-    {
-      type: 'slack',
-      enabled: true,
-      webhookUrl: '${SLACK_WEBHOOK_URL}',
-      username: '地震情報',
-      iconEmoji: ':earth_asia:',
-      // 通知の先頭に付けるメンション（channel / here / everyone / none）
-      mention: 'channel',
-    },
-  ],
+  // 通知先。type ごとに src/notifiers/ の実装が対応する。
+  // Webhook URL などは通知先ごとに異なるため既定値は持たず、config.json に書いてもらう
+  notifiers: [],
 };
 
 /** "${ENV_NAME}" 形式の文字列を環境変数の値へ展開する */
@@ -113,8 +108,28 @@ function validate(config) {
   }
   config.checkIntervalMinutes = Math.floor(interval);
 
+  const yahooInterval = Number(config.yahooIntervalMinutes);
+  if (!Number.isFinite(yahooInterval) || yahooInterval < 0) {
+    throw new Error(`yahooIntervalMinutes は0以上の数値で指定してください: ${config.yahooIntervalMinutes}`);
+  }
+  config.yahooIntervalMinutes = yahooInterval;
+
+  if (!SOURCE_NAMES.includes(config.source)) {
+    throw new Error(`source は ${SOURCE_NAMES.join(' / ')} のいずれかで指定してください: ${config.source}`);
+  }
+
   if (!Array.isArray(config.notifiers) || config.notifiers.length === 0) {
-    throw new Error('notifiers を1つ以上設定してください。');
+    throw new Error('notifiers を1つ以上設定してください（config.example.json を参照）。');
+  }
+
+  for (const [index, notifier] of config.notifiers.entries()) {
+    // 取得元を省略した通知先は、トップレベルの source を使う
+    notifier.source ??= config.source;
+    if (!SOURCE_NAMES.includes(notifier.source)) {
+      throw new Error(
+        `notifiers[${index}].source は ${SOURCE_NAMES.join(' / ')} のいずれかで指定してください: ${notifier.source}`,
+      );
+    }
   }
 
   const active = config.notifiers.filter((n) => n.enabled !== false);
