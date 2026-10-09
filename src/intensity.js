@@ -33,6 +33,15 @@ function normalize(raw) {
 }
 
 /**
+ * 震度表記を「4」「5弱」の形にそろえる（気象庁XMLの「5-」「6+」を表示用に直す）。
+ * 解釈できない表記はそのまま返す。
+ */
+export function toIntensityLabel(raw) {
+  const key = normalize(raw);
+  return INTENSITY_TO_VALUE.has(key) ? key : String(raw ?? '');
+}
+
+/**
  * 震度表記を数値へ変換する。解釈できない場合は null を返す。
  * @param {string} raw 「4」「5弱」「震度6強」など
  * @returns {number|null}

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Yahoo!天気・災害の地震情報を定期チェックし、指定震度以上の地震をSlackへ通知する",
+  "description": "Yahoo!天気・災害または気象庁の高頻度フィードの地震情報を定期チェックし、指定震度以上の地震をSlackへ通知する",
   "engines": {
     "node": ">=20"
   },

@@ -14,8 +14,14 @@ import { assertValidIntensity } from './intensity.js';
 export const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const DEFAULT_CONFIG = {
-  // 監視対象ページ
+  // 地震情報の取得元（yahoo: Yahoo!天気・災害 / jma: 気象庁の高頻度フィード）
+  source: 'yahoo',
+
+  // source が yahoo のときの監視対象ページ
   sourceUrl: 'https://typhoon.yahoo.co.jp/weather/jp/earthquake/',
+
+  // source が jma のときのフィード（毎分更新・直近の電文のみ掲載）
+  jmaFeedUrl: 'https://www.data.jma.go.jp/developer/xml/feed/eqvol.xml',
 
   // この震度以上の地震を通知する（"1"〜"4", "5弱", "5強", "6弱", "6強", "7"）
   threshold: '4',
@@ -26,7 +32,7 @@ const DEFAULT_CONFIG = {
   // 1回の実行で個別通知する最大件数。超過分はまとめて1通で知らせる（余震連発時のスパム防止）
   maxNotificationsPerRun: 5,
 
-  // 詳細ページを追加取得して深さ・各地の震度などを通知へ含めるか
+  // 詳細ページを追加取得して深さ・各地の震度などを通知へ含めるか（yahoo のみ。jma は電文に含まれる）
   fetchDetail: true,
 
   // 通知に載せる「各地の震度」の市区町村数の上限

@@ -2,8 +2,8 @@
 /**
  * 地震情報チェッカー（cron から定期実行するエントリポイント）
  *
- * Yahoo!天気・災害の地震情報ページを取得し、設定した震度以上の地震のうち
- * まだ通知していないものを Slack などへ通知する。
+ * 設定した取得元（Yahoo!天気・災害 / 気象庁の高頻度フィード）から地震情報を取得し、
+ * 設定した震度以上の地震のうち、まだ通知していないものを Slack などへ通知する。
  *
  * 使い方:
  *   node check-earthquake.js                 通常実行（cron から呼ぶのはこれ）
@@ -20,7 +20,7 @@ import { buildNotification, buildOverflowNotice } from './src/formatter.js';
 import { meetsThreshold } from './src/intensity.js';
 import { logger, setLoggerTimeZone } from './src/logger.js';
 import { createNotifiers } from './src/notifiers/index.js';
-import { fetchHtml, parseDetail, parseList } from './src/scraper.js';
+import { createSource } from './src/sources/index.js';
 import { loadState, saveState } from './src/state.js';
 
 function parseArgs(argv) {
@@ -80,28 +80,27 @@ async function main() {
   const config = loadConfig(args.configPath);
   setLoggerTimeZone(config.timezone);
 
+  const source = createSource(config);
+
   if (args.status) {
-    printStatus(config);
+    printStatus(config, source);
     return;
   }
 
   if (args.testNotify) {
-    await runTestNotify(config, args);
+    await runTestNotify(config, source, args);
     return;
   }
 
   const statePath = resolvePath(config.stateFile);
   const state = loadState(statePath);
 
-  logger.info(`地震情報を確認します（閾値: 震度${config.threshold} / 通知済み: ${state.notifiedIds.length}件）`);
+  logger.info(
+    `地震情報を確認します（取得元: ${source.label} / 閾値: 震度${config.threshold} / 通知済み: ${state.notifiedIds.length}件）`,
+  );
 
-  const html = await fetchHtml(config.sourceUrl, {
-    timeoutMs: config.requestTimeoutMs,
-    userAgent: config.userAgent,
-  });
-
-  const quakes = parseList(html);
-  logger.info(`一覧から ${quakes.length} 件の地震を取得しました。`);
+  const quakes = await source.fetchQuakes();
+  logger.info(`${source.label}から ${quakes.length} 件の地震を取得しました。`);
 
   const notifiedIds = new Set(state.notifiedIds);
 
@@ -142,11 +141,11 @@ async function main() {
   const notifiers = createNotifiers(config, { dryRun: args.dryRun });
 
   for (const quake of detailed) {
-    if (config.fetchDetail) {
-      quake.detail = await fetchDetailSafely(quake, config);
+    if (config.fetchDetail && source.fetchDetail) {
+      quake.detail = await fetchDetailSafely(quake, source);
     }
 
-    const notification = buildNotification(quake, config);
+    const notification = buildNotification(quake, config, source);
     const delivered = await deliver(notifiers, notification, quake.id);
 
     // 全通知先へ送れたものだけ通知済みにする（失敗分は次回の実行で再試行される）
@@ -155,7 +154,7 @@ async function main() {
 
   if (overflow.length > 0) {
     logger.info(`個別通知の上限（${config.maxNotificationsPerRun}件）を超えた ${overflow.length} 件はまとめて通知します。`);
-    const notice = buildOverflowNotice(overflow, config.threshold);
+    const notice = buildOverflowNotice(overflow, config.threshold, source);
     if (await deliver(notifiers, notice, 'overflow')) {
       for (const quake of overflow) notifiedIds.add(quake.id);
     }
@@ -171,13 +170,9 @@ async function main() {
 }
 
 /** 詳細ページの取得失敗で通知そのものを止めないよう、失敗しても一覧の情報で通知を続ける */
-async function fetchDetailSafely(quake, config) {
+async function fetchDetailSafely(quake, source) {
   try {
-    const html = await fetchHtml(quake.url, {
-      timeoutMs: config.requestTimeoutMs,
-      userAgent: config.userAgent,
-    });
-    return parseDetail(html);
+    return await source.fetchDetail(quake);
   } catch (error) {
     logger.warn(`詳細ページの取得に失敗しました（一覧の情報のみで通知します）: ${quake.url}`, error.message);
     return {};
@@ -206,11 +201,12 @@ async function deliver(notifiers, notification, id) {
 }
 
 /** 現在の設定と状態を表示する（運用時の確認用） */
-function printStatus(config) {
+function printStatus(config, source) {
   const statePath = resolvePath(config.stateFile);
   const enabled = config.notifiers.filter((n) => n.enabled !== false).map((n) => n.type);
 
   const lines = [
+    `取得元      : ${source.label}（${source.name}）`,
     `通知の閾値  : 震度${config.threshold}以上`,
     `チェック間隔: ${config.checkIntervalMinutes}分ごと`,
     `通知先      : ${enabled.join(', ')}`,
@@ -231,22 +227,23 @@ function printStatus(config) {
 }
 
 /** 通知先の設定が正しいかを確認するためのダミー通知 */
-async function runTestNotify(config, args) {
+async function runTestNotify(config, source, args) {
   const notifiers = createNotifiers(config, { dryRun: args.dryRun });
   const notification = {
     title: '✅ テスト通知（地震情報チェッカー）',
     subtitle: 'この通知が届いていれば、通知先の設定は正しく動作しています。',
     summary: 'この通知が届いていれば、通知先の設定は正しく動作しています。',
-    url: config.sourceUrl,
+    url: source.pageUrl,
     emoji: '✅',
     color: '#2eb886',
     caution: null,
     fields: [
+      { label: '取得元', displayLabel: '📡 取得元', value: source.label },
       { label: '通知の閾値', displayLabel: '📈 通知の閾値', value: `震度${config.threshold}以上` },
       { label: 'チェック間隔', displayLabel: '🕒 チェック間隔', value: `${config.checkIntervalMinutes}分ごと` },
       { label: '通知先', displayLabel: '📣 通知先', value: notifiers.map((n) => n.type).join(', ') },
     ],
-    footer: 'Yahoo!天気・災害',
+    footer: source.label,
   };
 
   if (await deliver(notifiers, notification, 'test')) {

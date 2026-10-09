@@ -22,9 +22,10 @@ const FIELD_EMOJI = {
 /**
  * @param {object} quake 一覧から得た地震情報（detail が付いている場合あり）
  * @param {object} config
+ * @param {object} source 取得元（出典の表示に使う）
  * @returns {object} 通知先に依存しない通知内容
  */
-export function buildNotification(quake, config) {
+export function buildNotification(quake, config, source) {
   const detail = quake.detail ?? {};
   const intensity = detail.maxIntensity || quake.maxIntensity;
   const epicenter = detail.epicenter || quake.epicenter;
@@ -69,7 +70,7 @@ export function buildNotification(quake, config) {
     caution: style.caution,
     fields,
     imageUrl: detail.mapImageUrl,
-    footer: 'Yahoo!天気・災害',
+    footer: source.label,
   };
 }
 
@@ -98,7 +99,7 @@ function formatAreas(areas, maxCities = 10) {
 }
 
 /** 通知件数を絞った際の補足メッセージ */
-export function buildOverflowNotice(skipped, threshold) {
+export function buildOverflowNotice(skipped, threshold, source) {
   const lines = skipped.map((q) => {
     const { emoji } = intensityStyle(q.maxIntensity);
     return `${emoji} 震度${q.maxIntensity}　${q.epicenter}（M${q.magnitude}）　${q.occurredAt}`;
@@ -108,12 +109,12 @@ export function buildOverflowNotice(skipped, threshold) {
     title: `📋 ほか ${skipped.length} 件の地震が震度${threshold}以上でした`,
     subtitle: null,
     summary: lines.join('\n'),
-    url: 'https://typhoon.yahoo.co.jp/weather/jp/earthquake/list/',
+    url: source.listUrl,
     emoji: '📋',
     color: '#7b8794',
     caution: null,
     fields: [],
-    footer: 'Yahoo!天気・災害',
+    footer: source.label,
   };
 }
 

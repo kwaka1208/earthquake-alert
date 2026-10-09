@@ -2,7 +2,9 @@
   "threshold": "4",
   "checkIntervalMinutes": 10,
 
+  "source": "yahoo",
   "sourceUrl": "https://typhoon.yahoo.co.jp/weather/jp/earthquake/",
+  "jmaFeedUrl": "https://www.data.jma.go.jp/developer/xml/feed/eqvol.xml",
   "fetchDetail": true,
   "maxNotificationsPerRun": 5,
   "maxCitiesInNotification": 10,

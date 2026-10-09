@@ -77,7 +77,7 @@ help: ## このヘルプを表示する
 # ---------------------------------------------------------------- ローカル作業
 
 check: ## ローカルで全ファイルの構文をチェックする
-	@for f in check-earthquake.js src/*.js src/notifiers/*.js; do \
+	@for f in check-earthquake.js src/*.js src/notifiers/*.js src/sources/*.js; do \
 		$(NODE) --check $$f || exit 1; \
 	done
 	@bash -n install-cron.sh
