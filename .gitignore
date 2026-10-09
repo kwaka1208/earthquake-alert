@@ -1,0 +1,5 @@
+config.json
+state.json
+logs/
+node_modules/
+.env

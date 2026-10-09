@@ -1,0 +1,118 @@
+/**
+ * 設定ファイル（JSON）の読み込みと検証。
+ *
+ * 値に "${ENV_NAME}" と書くと環境変数の値へ置き換わる。
+ * Webhook URL のような秘匿値を設定ファイルへ直接書きたくない場合に使う。
+ */
+
+import { readFileSync, existsSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { assertValidIntensity } from './intensity.js';
+
+export const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+const DEFAULT_CONFIG = {
+  // 監視対象ページ
+  sourceUrl: 'https://typhoon.yahoo.co.jp/weather/jp/earthquake/',
+
+  // この震度以上の地震を通知する（"1"〜"4", "5弱", "5強", "6弱", "6強", "7"）
+  threshold: '4',
+
+  // cron へ登録する実行間隔（分）。install-cron.sh がこの値を参照する
+  checkIntervalMinutes: 10,
+
+  // 1回の実行で個別通知する最大件数。超過分はまとめて1通で知らせる（余震連発時のスパム防止）
+  maxNotificationsPerRun: 5,
+
+  // 詳細ページを追加取得して深さ・各地の震度などを通知へ含めるか
+  fetchDetail: true,
+
+  // 通知に載せる「各地の震度」の市区町村数の上限
+  maxCitiesInNotification: 10,
+
+  // 初回実行時に既存の地震を通知するか。false なら通知済みとして記録するだけ
+  notifyOnFirstRun: false,
+
+  // 通知済みIDの保持件数
+  stateHistoryLimit: 300,
+
+  stateFile: 'state.json',
+  timezone: 'Asia/Tokyo',
+  requestTimeoutMs: 15000,
+  userAgent: 'earthquake-notifier/1.0 (+https://typhoon.yahoo.co.jp/weather/jp/earthquake/)',
+
+  // 通知先。type ごとに src/notifiers/ の実装が対応する
+  notifiers: [
+    {
+      type: 'slack',
+      enabled: true,
+      webhookUrl: '${SLACK_WEBHOOK_URL}',
+      username: '地震情報',
+      iconEmoji: ':earth_asia:',
+      // 通知の先頭に付けるメンション（channel / here / everyone / none）
+      mention: 'channel',
+    },
+  ],
+};
+
+/** "${ENV_NAME}" 形式の文字列を環境変数の値へ展開する */
+function expandEnv(value) {
+  if (typeof value === 'string') {
+    return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name) => process.env[name] ?? '');
+  }
+  if (Array.isArray(value)) return value.map(expandEnv);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, expandEnv(v)]));
+  }
+  return value;
+}
+
+/** 相対パスは設定ファイルではなくプロジェクトルート基準で解決する */
+export function resolvePath(value) {
+  return isAbsolute(value) ? value : join(ROOT_DIR, value);
+}
+
+export function loadConfig(configPath) {
+  const path = configPath ? resolve(configPath) : join(ROOT_DIR, 'config.json');
+
+  if (!existsSync(path)) {
+    throw new Error(
+      `設定ファイルが見つかりません: ${path}\n`
+        + 'config.example.json をコピーして config.json を作成してください。',
+    );
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf-8'));
+  } catch (error) {
+    throw new Error(`設定ファイルの解析に失敗しました: ${path}\n${error.message}`);
+  }
+
+  const config = expandEnv({ ...DEFAULT_CONFIG, ...parsed });
+  config.configPath = path;
+
+  validate(config);
+  return config;
+}
+
+function validate(config) {
+  config.threshold = assertValidIntensity(config.threshold, 'threshold');
+
+  const interval = Number(config.checkIntervalMinutes);
+  if (!Number.isFinite(interval) || interval < 1) {
+    throw new Error(`checkIntervalMinutes は1以上の数値で指定してください: ${config.checkIntervalMinutes}`);
+  }
+  config.checkIntervalMinutes = Math.floor(interval);
+
+  if (!Array.isArray(config.notifiers) || config.notifiers.length === 0) {
+    throw new Error('notifiers を1つ以上設定してください。');
+  }
+
+  const active = config.notifiers.filter((n) => n.enabled !== false);
+  if (active.length === 0) {
+    throw new Error('有効な通知先がありません。notifiers のいずれかで enabled: true を設定してください。');
+  }
+}

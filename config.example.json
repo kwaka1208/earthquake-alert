@@ -1,0 +1,25 @@
+{
+  "threshold": "4",
+  "checkIntervalMinutes": 10,
+
+  "sourceUrl": "https://typhoon.yahoo.co.jp/weather/jp/earthquake/",
+  "fetchDetail": true,
+  "maxNotificationsPerRun": 5,
+  "maxCitiesInNotification": 10,
+  "notifyOnFirstRun": false,
+  "stateFile": "state.json",
+  "stateHistoryLimit": 300,
+  "timezone": "Asia/Tokyo",
+  "requestTimeoutMs": 15000,
+
+  "notifiers": [
+    {
+      "type": "slack",
+      "enabled": true,
+      "webhookUrl": "${SLACK_WEBHOOK_URL}",
+      "username": "地震情報",
+      "iconEmoji": ":earth_asia:",
+      "mention": "channel"
+    }
+  ]
+}

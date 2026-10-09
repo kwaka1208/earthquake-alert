@@ -1,0 +1,15 @@
+{
+  "name": "earthquake-notifier",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Yahoo!天気・災害の地震情報を定期チェックし、指定震度以上の地震をSlackへ通知する",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "check": "node check-earthquake.js",
+    "dry-run": "node check-earthquake.js --dry-run",
+    "init": "node check-earthquake.js --init"
+  }
+}

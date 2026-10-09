@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+#
+# config.json の checkIntervalMinutes に従って crontab へ登録する。
+# 対象行は識別用コメントで囲むため、再実行しても重複登録されない。
+#
+#   ./install-cron.sh            登録内容を表示する（変更しない）
+#   ./install-cron.sh --install  crontab へ登録する
+#   ./install-cron.sh --uninstall  登録を削除する
+#
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MARKER="earthquake-notifier"
+CONFIG="${SCRIPT_DIR}/config.json"
+LOG_DIR="${SCRIPT_DIR}/logs"
+
+if [ ! -f "$CONFIG" ]; then
+  echo "エラー: config.json がありません。config.example.json をコピーして作成してください。" >&2
+  exit 1
+fi
+
+# Makefile や cron から NODE_BIN が渡されていればそれを優先する（端末のない実行では
+# PATH が最小限になり command -v で見つけられないことがあるため）。
+NODE_BIN="${NODE_BIN:-$(command -v node || true)}"
+if [ -z "$NODE_BIN" ]; then
+  echo "エラー: node が見つかりません。" >&2
+  exit 1
+fi
+
+# 設定から実行間隔とタイムゾーンを読み取る
+INTERVAL="$("$NODE_BIN" -p "JSON.parse(require('fs').readFileSync('$CONFIG','utf8')).checkIntervalMinutes ?? 10")"
+TZ_NAME="$("$NODE_BIN" -p "JSON.parse(require('fs').readFileSync('$CONFIG','utf8')).timezone ?? 'Asia/Tokyo'")"
+
+# 実行間隔（分）を cron 式へ変換する
+if [ "$INTERVAL" -lt 60 ]; then
+  SCHEDULE="*/${INTERVAL} * * * *"
+elif [ $((INTERVAL % 60)) -eq 0 ] && [ $((INTERVAL / 60)) -lt 24 ]; then
+  SCHEDULE="0 */$((INTERVAL / 60)) * * *"
+else
+  echo "エラー: checkIntervalMinutes=${INTERVAL} は cron 式へ変換できません（60未満、または60の倍数で24時間未満を指定してください）。" >&2
+  exit 1
+fi
+
+CRON_LINE="${SCHEDULE} cd ${SCRIPT_DIR} && TZ=${TZ_NAME} NODE_BIN=${NODE_BIN} PATH=$(dirname "$NODE_BIN"):/usr/bin:/bin ./run.sh >> ${LOG_DIR}/check.log 2>&1"
+
+case "${1:---print}" in
+  --install)
+    mkdir -p "$LOG_DIR"
+    # 既存の登録を除去したうえで、マーカー付きで追記する
+    { crontab -l 2>/dev/null | grep -v "# ${MARKER}" || true; \
+      echo "${CRON_LINE} # ${MARKER}"; } | crontab -
+    echo "crontab へ登録しました:"
+    crontab -l | grep "# ${MARKER}"
+    ;;
+  --uninstall)
+    crontab -l 2>/dev/null | grep -v "# ${MARKER}" | crontab - || true
+    echo "crontab から削除しました。"
+    ;;
+  --print)
+    echo "以下の内容で登録されます（--install で実際に登録します）:"
+    echo "${CRON_LINE} # ${MARKER}"
+    ;;
+  *)
+    echo "使い方: $0 [--print|--install|--uninstall]" >&2
+    exit 1
+    ;;
+esac

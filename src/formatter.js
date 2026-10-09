@@ -1,0 +1,134 @@
+/**
+ * 地震データを「通知先に依存しない中間表現」へ変換する。
+ *
+ * 各 Notifier はこの中間表現だけを見ればよく、Slack 以外の通知先を
+ * 追加するときに文言の組み立てを書き直す必要がない。
+ */
+
+import { intensityStyle } from './intensity.js';
+
+/** 項目ごとの絵文字。ひと目で何の情報かわかるようにする */
+const FIELD_EMOJI = {
+  発生時刻: '🕒',
+  震源地: '📍',
+  最大震度: '📈',
+  マグニチュード: '💥',
+  深さ: '⬇️',
+  '緯度/経度': '🧭',
+  津波情報: '🌊',
+  観測地域: '🏘️',
+};
+
+/**
+ * @param {object} quake 一覧から得た地震情報（detail が付いている場合あり）
+ * @param {object} config
+ * @returns {object} 通知先に依存しない通知内容
+ */
+export function buildNotification(quake, config) {
+  const detail = quake.detail ?? {};
+  const intensity = detail.maxIntensity || quake.maxIntensity;
+  const epicenter = detail.epicenter || quake.epicenter;
+  const magnitude = detail.magnitude || quake.magnitude;
+  const occurredAt = detail.occurredAt || quake.occurredAt;
+  const style = intensityStyle(intensity);
+
+  const fields = [
+    field('発生時刻', occurredAt),
+    field('震源地', epicenter),
+    field('最大震度', `${style.emoji} 震度${intensity}`),
+    field('マグニチュード', `M${magnitude}`),
+  ];
+
+  if (detail.depth) fields.push(field('深さ', detail.depth));
+  if (detail.coordinates) fields.push(field('緯度/経度', detail.coordinates));
+
+  const strongest = detail.regions?.[0];
+  if (strongest) {
+    fields.push(
+      field(
+        `震度${strongest.intensity}の観測地域`,
+        formatAreas(strongest.areas, config.maxCitiesInNotification),
+        FIELD_EMOJI.観測地域,
+      ),
+    );
+  }
+
+  if (detail.info) {
+    // 津波の有無で絵文字を変える（「心配はありません」以外は警戒側として扱う）
+    const noTsunami = /心配はありません/.test(detail.info);
+    fields.push(field('津波情報', detail.info, noTsunami ? '🌊' : '🚨'));
+  }
+
+  return {
+    title: `${style.emoji} 最大震度${intensity} ${epicenter}`,
+    subtitle: `${occurredAt}／M${magnitude}`,
+    summary: `【最大震度${intensity}】${epicenter}（M${magnitude}） ${occurredAt}`,
+    url: quake.url,
+    emoji: style.emoji,
+    color: style.color,
+    caution: style.caution,
+    fields,
+    imageUrl: detail.mapImageUrl,
+    footer: 'Yahoo!天気・災害',
+  };
+}
+
+function field(label, value, emoji) {
+  const icon = emoji ?? FIELD_EMOJI[label] ?? '•';
+  return { label, value, emoji: icon, displayLabel: `${icon} ${label}` };
+}
+
+/** 都道府県ごとの市区町村を、件数上限つきでまとめる */
+function formatAreas(areas, maxCities = 10) {
+  let remaining = maxCities;
+  const lines = [];
+
+  for (const area of areas) {
+    if (remaining <= 0) {
+      lines.push(`ほか ${areas.length - lines.length} 地域`);
+      break;
+    }
+    const shown = area.cities.slice(0, remaining);
+    remaining -= shown.length;
+    const omitted = area.cities.length - shown.length;
+    lines.push(`${area.prefecture}: ${shown.join('、')}${omitted > 0 ? ` ほか${omitted}件` : ''}`);
+  }
+
+  return lines.join('\n');
+}
+
+/** 通知件数を絞った際の補足メッセージ */
+export function buildOverflowNotice(skipped, threshold) {
+  const lines = skipped.map((q) => {
+    const { emoji } = intensityStyle(q.maxIntensity);
+    return `${emoji} 震度${q.maxIntensity}　${q.epicenter}（M${q.magnitude}）　${q.occurredAt}`;
+  });
+
+  return {
+    title: `📋 ほか ${skipped.length} 件の地震が震度${threshold}以上でした`,
+    subtitle: null,
+    summary: lines.join('\n'),
+    url: 'https://typhoon.yahoo.co.jp/weather/jp/earthquake/list/',
+    emoji: '📋',
+    color: '#7b8794',
+    caution: null,
+    fields: [],
+    footer: 'Yahoo!天気・災害',
+  };
+}
+
+/** Slack 以外の通知先やログ出力向けのプレーンテキスト表現 */
+export function toPlainText(notification) {
+  const lines = [notification.title];
+  if (notification.subtitle) lines.push(notification.subtitle);
+  lines.push('');
+
+  for (const f of notification.fields) {
+    lines.push(`${f.displayLabel}: ${f.value}`);
+  }
+  if (notification.fields.length === 0 && notification.summary) lines.push(notification.summary);
+  if (notification.caution) lines.push('', `❗ ${notification.caution}`);
+
+  lines.push('', `🔗 ${notification.url}`);
+  return lines.join('\n');
+}
