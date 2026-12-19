@@ -117,13 +117,38 @@ async function main() {
 
 async function checkAllSources(config, groups, statePath, args) {
   const state = loadState(statePath, config.source);
+  const useTrigger = config.yahooTriggerByJma && groups.has('yahoo');
 
-  for (const [name, notifiers] of groups) {
+  // Yahoo! 連動では気象庁の結果を Yahoo! の判定に使うため、気象庁を先に処理する
+  const names = [...groups.keys()].sort((a, b) => Number(b === 'jma') - Number(a === 'jma'));
+  let jmaQuakes = null;
+
+  // 気象庁の通知先がなくても、Yahoo! 連動のために気象庁のフィードだけは読む（通知はしない）
+  if (useTrigger && !groups.has('jma')) {
+    state.sources.jma ??= emptySourceState();
+    try {
+      jmaQuakes = await createSource('jma', config).fetchQuakes({ cache: state.sources.jma.cache });
+    } catch (error) {
+      logger.warn('[気象庁] Yahoo! 連動のためのフィードの取得に失敗しました:', error.message ?? error);
+    }
+  }
+
+  for (const name of names) {
+    const notifiers = groups.get(name);
     const source = createSource(name, config);
     state.sources[name] ??= emptySourceState();
+    const sourceState = state.sources[name];
 
     try {
-      await checkSource(source, notifiers, state.sources[name], config, args);
+      const options = {};
+      if (name === 'yahoo' && useTrigger) {
+        options.minIntervalMinutes = updateYahooTrigger(sourceState, jmaQuakes, config);
+      }
+
+      const quakes = await checkSource(source, notifiers, sourceState, config, args, options);
+
+      if (name === 'jma') jmaQuakes = quakes;
+      if (name === 'yahoo' && useTrigger && quakes) resolveYahooTrigger(sourceState, quakes);
     } catch (error) {
       // 片方の取得元が失敗しても、もう片方の通知は止めない
       logger.error(`[${source.label}] 処理に失敗しました:`, error.message ?? error);
@@ -133,6 +158,44 @@ async function checkAllSources(config, groups, statePath, args) {
 
     saveState(statePath, state, config.stateHistoryLimit);
   }
+}
+
+/**
+ * 気象庁で閾値以上の地震を見つけたら、Yahoo! に載るまで Yahoo! を短い間隔で確かめる。
+ * 待っている地震は Yahoo! の cache.pending に「EventID → 見つけた時刻」で持つ。
+ * @returns {number|undefined} 今回の Yahoo! の最短取得間隔（分）。待っている地震がなければ undefined（通常の間隔）
+ */
+function updateYahooTrigger(yahooState, jmaQuakes, config) {
+  const pending = (yahooState.cache.pending ??= {});
+  const now = Date.now();
+  const notified = new Set(yahooState.notifiedIds);
+
+  for (const quake of jmaQuakes ?? []) {
+    const eventId = quake.eventId ?? quake.id;
+    if (!eventId || pending[eventId] || notified.has(eventId)) continue;
+    if (!meetsThreshold(quake.maxIntensity, config.threshold)) continue;
+
+    pending[eventId] = new Date(now).toISOString();
+    logger.info(
+      `[Yahoo!天気・災害] 気象庁で震度${quake.maxIntensity}の地震を検知したため、`
+        + `Yahoo! に載るまで${config.yahooTriggerIntervalMinutes}分ごとに確かめます（id=${eventId}）。`,
+    );
+  }
+
+  // Yahoo! に載らないまま時間が経った地震は待つのをやめる
+  for (const [eventId, detectedAt] of Object.entries(pending)) {
+    if (notified.has(eventId) || now - Date.parse(detectedAt) > config.yahooTriggerMinutes * 60 * 1000) {
+      delete pending[eventId];
+    }
+  }
+
+  return Object.keys(pending).length > 0 ? config.yahooTriggerIntervalMinutes : undefined;
+}
+
+/** Yahoo! の一覧に載った地震は待つのをやめる（閾値を下回って通知しなかった場合も含む） */
+function resolveYahooTrigger(yahooState, yahooQuakes) {
+  const pending = yahooState.cache.pending ?? {};
+  for (const quake of yahooQuakes) delete pending[quake.id];
 }
 
 /** 通知先を取得元ごとにまとめる */
@@ -149,12 +212,13 @@ function groupBySource(notifiers) {
  * 1つの取得元について、取得から通知までを行う。
  * 結果は sourceState（state.json の取得元1つ分）へ書き戻す。
  */
-async function checkSource(source, notifiers, sourceState, config, args) {
+async function checkSource(source, notifiers, sourceState, config, args, options = {}) {
   const prefix = `[${source.label}]`;
+  const minIntervalMinutes = options.minIntervalMinutes ?? source.minIntervalMinutes;
 
-  if (!args.init && !args.dryRun && isTooSoon(source, sourceState)) {
-    logger.info(`${prefix} 前回の取得から${source.minIntervalMinutes}分経っていないため、今回は取得しません。`);
-    return;
+  if (!args.init && !args.dryRun && isTooSoon(minIntervalMinutes, sourceState)) {
+    logger.info(`${prefix} 前回の取得から${minIntervalMinutes}分経っていないため、今回は取得しません。`);
+    return null;
   }
 
   logger.info(
@@ -183,7 +247,7 @@ async function checkSource(source, notifiers, sourceState, config, args) {
     }
     commit();
     logger.info(`${prefix} 初期化しました。掲載中の ${quakes.length} 件を通知済みとして記録し、通知は行いませんでした。`);
-    return;
+    return quakes;
   }
 
   // 震度速報で通知済みの地震の詳しい情報は「続報」として扱う
@@ -201,7 +265,7 @@ async function checkSource(source, notifiers, sourceState, config, args) {
   if (targets.length === 0) {
     logger.info(`${prefix} 通知対象の地震はありませんでした。`);
     commit();
-    return;
+    return quakes;
   }
 
   logger.info(`${prefix} 通知対象: ${targets.length} 件`);
@@ -237,6 +301,8 @@ async function checkSource(source, notifiers, sourceState, config, args) {
   } finally {
     commit();
   }
+
+  return quakes;
 }
 
 /** チェック間隔（秒）。checkIntervalSeconds があればそちらを使う */
@@ -244,11 +310,11 @@ function intervalSeconds(config) {
   return config.checkIntervalSeconds || config.checkIntervalMinutes * 60;
 }
 
-/** 取得元に最短の取得間隔があり、前回の取得からその時間が経っていなければ true */
-function isTooSoon(source, sourceState) {
-  if (!source.minIntervalMinutes || !sourceState.lastCheckedAt) return false;
+/** 最短の取得間隔があり、前回の取得からその時間が経っていなければ true */
+function isTooSoon(minIntervalMinutes, sourceState) {
+  if (!minIntervalMinutes || !sourceState.lastCheckedAt) return false;
   const elapsedMs = Date.now() - Date.parse(sourceState.lastCheckedAt);
-  return elapsedMs < source.minIntervalMinutes * 60 * 1000 - INTERVAL_TOLERANCE_MS;
+  return elapsedMs < minIntervalMinutes * 60 * 1000 - INTERVAL_TOLERANCE_MS;
 }
 
 /** 詳細ページの取得失敗で通知そのものを止めないよう、失敗しても一覧の情報で通知を続ける */
@@ -293,7 +359,11 @@ function printStatus(config) {
     ? `${config.checkIntervalSeconds}秒ごと`
     : `${config.checkIntervalMinutes}分ごと`;
   if (sourceNames.includes('yahoo') && config.yahooIntervalMinutes * 60 > intervalSeconds(config)) {
-    interval += `（Yahoo!天気・災害は${config.yahooIntervalMinutes}分ごと）`;
+    interval += `（Yahoo!天気・災害は${config.yahooIntervalMinutes}分ごと`;
+    if (config.yahooTriggerByJma) {
+      interval += `。気象庁で検知したら${config.yahooTriggerIntervalMinutes}分ごと`;
+    }
+    interval += '）';
   }
 
   const lines = [

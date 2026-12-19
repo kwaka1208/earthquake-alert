@@ -3,6 +3,7 @@
   "checkIntervalMinutes": 1,
   "checkIntervalSeconds": 20,
   "yahooIntervalMinutes": 10,
+  "yahooTriggerByJma": true,
   "jmaFollowUp": true,
 
   "source": "yahoo",

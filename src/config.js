@@ -40,6 +40,13 @@ const DEFAULT_CONFIG = {
   // Yahoo! を取得する最短の間隔（分）。jma に合わせて cron を短くしても Yahoo! へは負荷をかけない
   yahooIntervalMinutes: 10,
 
+  // 気象庁で閾値以上の地震を検知したら、Yahoo! に載るまで Yahoo! を短い間隔で確かめるか
+  yahooTriggerByJma: true,
+
+  // 上の連動で Yahoo! を確かめる間隔（分）と、待つのをやめるまでの時間（分）
+  yahooTriggerIntervalMinutes: 1,
+  yahooTriggerMinutes: 30,
+
   // 震度速報で通知した地震に、震源・震度に関する情報が出たら続報を送るか（jma のみ）
   jmaFollowUp: true,
 
@@ -136,6 +143,15 @@ function validate(config) {
     throw new Error(`yahooIntervalMinutes は0以上の数値で指定してください: ${config.yahooIntervalMinutes}`);
   }
   config.yahooIntervalMinutes = yahooInterval;
+
+  for (const key of ['yahooTriggerIntervalMinutes', 'yahooTriggerMinutes']) {
+    const value = Number(config[key]);
+    if (!Number.isFinite(value) || value < 1) {
+      throw new Error(`${key} は1以上の数値で指定してください: ${config[key]}`);
+    }
+    config[key] = value;
+  }
+  config.yahooTriggerByJma = config.yahooTriggerByJma !== false;
 
   if (!SOURCE_NAMES.includes(config.source)) {
     throw new Error(`source は ${SOURCE_NAMES.join(' / ')} のいずれかで指定してください: ${config.source}`);
