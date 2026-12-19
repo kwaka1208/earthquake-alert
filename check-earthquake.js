@@ -25,8 +25,12 @@ import { acquireLock } from './src/lock.js';
 import { createSource } from './src/sources/index.js';
 import { emptySourceState, loadState, saveState } from './src/state.js';
 
-/** cron の起動時刻は数秒ずれるため、取得間隔の判定に余裕を持たせる */
-const INTERVAL_TOLERANCE_MS = 30 * 1000;
+/**
+ * cron の起動時刻は数秒ずれるため、取得間隔の判定に余裕を持たせる。
+ * 余裕が実行間隔の半分を超えると1回早く取得してしまう（20秒ごとの実行で「1分」が40秒になる）ため、
+ * 実行間隔の半分を上限にする。
+ */
+const MAX_INTERVAL_TOLERANCE_MS = 30 * 1000;
 
 function parseArgs(argv) {
   const args = { dryRun: false, init: false, testNotify: false, status: false, configPath: null };
@@ -232,7 +236,7 @@ async function checkSource(source, notifiers, sourceState, config, args, options
   const prefix = `[${source.label}]`;
   const minIntervalMinutes = options.minIntervalMinutes ?? source.minIntervalMinutes;
 
-  if (!args.init && !args.dryRun && isTooSoon(minIntervalMinutes, sourceState)) {
+  if (!args.init && !args.dryRun && isTooSoon(minIntervalMinutes, sourceState, config)) {
     logger.info(`${prefix} 前回の取得から${minIntervalMinutes}分経っていないため、今回は取得しません。`);
     return null;
   }
@@ -326,11 +330,33 @@ function intervalSeconds(config) {
   return config.checkIntervalSeconds || config.checkIntervalMinutes * 60;
 }
 
+function toleranceMs(config) {
+  return Math.min(MAX_INTERVAL_TOLERANCE_MS, (intervalSeconds(config) * 1000) / 2);
+}
+
 /** 最短の取得間隔があり、前回の取得からその時間が経っていなければ true */
-function isTooSoon(minIntervalMinutes, sourceState) {
+function isTooSoon(minIntervalMinutes, sourceState, config) {
   if (!minIntervalMinutes || !sourceState.lastCheckedAt) return false;
   const elapsedMs = Date.now() - Date.parse(sourceState.lastCheckedAt);
-  return elapsedMs < minIntervalMinutes * 60 * 1000 - INTERVAL_TOLERANCE_MS;
+  return elapsedMs < minIntervalMinutes * 60 * 1000 - toleranceMs(config);
+}
+
+/**
+ * 最短の取得間隔（分）を指定したとき、実際に取得する間隔（秒）。
+ * 取得はプログラムが起動したときしか行わないため、実行間隔の倍数に切り上がる。
+ */
+function effectiveSeconds(minIntervalMinutes, config) {
+  const run = intervalSeconds(config);
+  if (!minIntervalMinutes) return run;
+  const steps = Math.ceil((minIntervalMinutes * 60 - toleranceMs(config) / 1000) / run);
+  return run * Math.max(1, steps);
+}
+
+/** 秒数を「20秒」「1分」「1分40秒」の形にする */
+function formatDuration(seconds) {
+  if (seconds < 60) return `${seconds}秒`;
+  const rest = seconds % 60;
+  return rest === 0 ? `${seconds / 60}分` : `${Math.floor(seconds / 60)}分${rest}秒`;
 }
 
 /** 詳細ページの取得失敗で通知そのものを止めないよう、失敗しても一覧の情報で通知を続ける */
@@ -371,13 +397,14 @@ function printStatus(config) {
   const sourceNames = [...new Set(enabled.map((n) => n.source))];
   const labels = Object.fromEntries(sourceNames.map((name) => [name, createSource(name, config).label]));
 
-  let interval = config.checkIntervalSeconds
-    ? `${config.checkIntervalSeconds}秒ごと`
-    : `${config.checkIntervalMinutes}分ごと`;
-  if (sourceNames.includes('yahoo') && config.yahooIntervalMinutes * 60 > intervalSeconds(config)) {
-    interval += `（Yahoo!天気・災害は${config.yahooIntervalMinutes}分ごと`;
+  // 設定値ではなく、実行間隔に合わせて実際に取得する間隔を表示する
+  let interval = `${formatDuration(intervalSeconds(config))}ごと`;
+  const yahooSeconds = effectiveSeconds(config.yahooIntervalMinutes, config);
+  if (sourceNames.includes('yahoo') && yahooSeconds > intervalSeconds(config)) {
+    interval += `（Yahoo!天気・災害は${formatDuration(yahooSeconds)}ごと`;
     if (config.yahooTriggerByJma) {
-      interval += `。気象庁で検知したら${config.yahooTriggerIntervalMinutes}分ごと`;
+      const triggerSeconds = Math.min(effectiveSeconds(config.yahooTriggerIntervalMinutes, config), yahooSeconds);
+      interval += `。気象庁で検知したら${formatDuration(triggerSeconds)}ごと`;
     }
     interval += '）';
   }
@@ -414,8 +441,7 @@ async function runTestNotify(config, groups) {
 
   for (const [name, notifiers] of groups) {
     const source = createSource(name, config);
-    const seconds = Math.max(intervalSeconds(config), (source.minIntervalMinutes ?? 0) * 60);
-    const interval = seconds < 60 ? `${seconds}秒` : `${seconds / 60}分`;
+    const interval = formatDuration(effectiveSeconds(source.minIntervalMinutes, config));
     const notification = {
       title: '✅ テスト通知（地震情報チェッカー）',
       subtitle: 'この通知が届いていれば、通知先の設定は正しく動作しています。',
