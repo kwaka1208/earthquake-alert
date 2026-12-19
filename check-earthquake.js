@@ -169,11 +169,19 @@ function updateYahooTrigger(yahooState, jmaQuakes, config) {
   const pending = (yahooState.cache.pending ??= {});
   const now = Date.now();
   const notified = new Set(yahooState.notifiedIds);
+  const windowMs = config.yahooTriggerMinutes * 60 * 1000;
 
-  for (const quake of jmaQuakes ?? []) {
+  // 初期化前は、掲載中の地震を通知済みとして記録するだけなので待つ必要がない
+  const candidates = yahooState.initialized ? (jmaQuakes ?? []) : [];
+
+  for (const quake of candidates) {
     const eventId = quake.eventId ?? quake.id;
     if (!eventId || pending[eventId] || notified.has(eventId)) continue;
     if (!meetsThreshold(quake.maxIntensity, config.threshold)) continue;
+
+    // 古い地震は Yahoo! の一覧からすでに外れていることがあり、待っても載らない
+    const occurredMs = eventIdToTime(eventId);
+    if (occurredMs === null || now - occurredMs > windowMs) continue;
 
     pending[eventId] = new Date(now).toISOString();
     logger.info(
@@ -184,12 +192,20 @@ function updateYahooTrigger(yahooState, jmaQuakes, config) {
 
   // Yahoo! に載らないまま時間が経った地震は待つのをやめる
   for (const [eventId, detectedAt] of Object.entries(pending)) {
-    if (notified.has(eventId) || now - Date.parse(detectedAt) > config.yahooTriggerMinutes * 60 * 1000) {
+    if (notified.has(eventId) || now - Date.parse(detectedAt) > windowMs) {
       delete pending[eventId];
     }
   }
 
   return Object.keys(pending).length > 0 ? config.yahooTriggerIntervalMinutes : undefined;
+}
+
+/** EventID（日本時間の YYYYMMDDhhmmss）を時刻へ変換する。形式が違えば null */
+function eventIdToTime(eventId) {
+  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(eventId);
+  if (!m) return null;
+  const time = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+09:00`);
+  return Number.isNaN(time) ? null : time;
 }
 
 /** Yahoo! の一覧に載った地震は待つのをやめる（閾値を下回って通知しなかった場合も含む） */
