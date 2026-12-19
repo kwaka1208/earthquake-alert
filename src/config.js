@@ -14,6 +14,9 @@ import { SOURCE_NAMES } from './sources/index.js';
 
 export const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+/** 1分を等分でき、相手先へ負荷をかけすぎない間隔（install-cron.sh と同じ値） */
+const VALID_INTERVAL_SECONDS = [10, 12, 15, 20, 30];
+
 const DEFAULT_CONFIG = {
   // 通知先で source を省略したときの取得元（yahoo: Yahoo!天気・災害 / jma: 気象庁の高頻度フィード）
   source: 'yahoo',
@@ -30,8 +33,15 @@ const DEFAULT_CONFIG = {
   // cron へ登録する実行間隔（分）。install-cron.sh がこの値を参照する
   checkIntervalMinutes: 10,
 
+  // 1分より短い間隔（秒）で実行したいときに指定する（10, 12, 15, 20, 30 のいずれか）。
+  // 指定すると checkIntervalMinutes より優先される。null なら使わない
+  checkIntervalSeconds: null,
+
   // Yahoo! を取得する最短の間隔（分）。jma に合わせて cron を短くしても Yahoo! へは負荷をかけない
   yahooIntervalMinutes: 10,
+
+  // 震度速報で通知した地震に、震源・震度に関する情報が出たら続報を送るか（jma のみ）
+  jmaFollowUp: true,
 
   // 1回の実行で個別通知する最大件数。超過分はまとめて1通で知らせる（余震連発時のスパム防止）
   maxNotificationsPerRun: 5,
@@ -107,6 +117,19 @@ function validate(config) {
     throw new Error(`checkIntervalMinutes は1以上の数値で指定してください: ${config.checkIntervalMinutes}`);
   }
   config.checkIntervalMinutes = Math.floor(interval);
+
+  if (config.checkIntervalSeconds !== null && config.checkIntervalSeconds !== undefined) {
+    const seconds = Number(config.checkIntervalSeconds);
+    if (!VALID_INTERVAL_SECONDS.includes(seconds)) {
+      throw new Error(
+        `checkIntervalSeconds は ${VALID_INTERVAL_SECONDS.join(' / ')} のいずれか、`
+          + `または null で指定してください: ${config.checkIntervalSeconds}`,
+      );
+    }
+    config.checkIntervalSeconds = seconds;
+  } else {
+    config.checkIntervalSeconds = null;
+  }
 
   const yahooInterval = Number(config.yahooIntervalMinutes);
   if (!Number.isFinite(yahooInterval) || yahooInterval < 0) {

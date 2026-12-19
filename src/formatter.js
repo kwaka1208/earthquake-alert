@@ -33,12 +33,11 @@ export function buildNotification(quake, config, source) {
   const occurredAt = detail.occurredAt || quake.occurredAt;
   const style = intensityStyle(intensity);
 
-  const fields = [
-    field('発生時刻', occurredAt),
-    field('震源地', epicenter),
-    field('最大震度', `${style.emoji} 震度${intensity}`),
-    field('マグニチュード', `M${magnitude}`),
-  ];
+  // 震度速報には震源と規模がまだないため、その項目は出さない
+  const fields = [field('発生時刻', occurredAt)];
+  if (epicenter) fields.push(field('震源地', epicenter));
+  fields.push(field('最大震度', `${style.emoji} 震度${intensity}`));
+  if (magnitude) fields.push(field('マグニチュード', `M${magnitude}`));
 
   if (detail.depth) fields.push(field('深さ', detail.depth));
   if (detail.coordinates) fields.push(field('緯度/経度', detail.coordinates));
@@ -60,10 +59,16 @@ export function buildNotification(quake, config, source) {
     fields.push(field('津波情報', detail.info, noTsunami ? '🌊' : '🚨'));
   }
 
+  const label = quake.preliminary ? '震度速報' : quake.isFollowUp ? '続報' : '';
+  const place = epicenter || '震源は調査中';
+  const subtitle = magnitude ? `${occurredAt}／M${magnitude}` : `${occurredAt}／震源と規模は続報でお知らせします`;
+
   return {
-    title: `${style.emoji} 最大震度${intensity} ${epicenter}`,
-    subtitle: `${occurredAt}／M${magnitude}`,
-    summary: `【最大震度${intensity}】${epicenter}（M${magnitude}） ${occurredAt}`,
+    title: `${style.emoji} ${label ? `${label} ` : ''}最大震度${intensity} ${place}`,
+    subtitle,
+    summary: `【${label ? `${label} ` : ''}最大震度${intensity}】${place}${magnitude ? `（M${magnitude}）` : ''} ${occurredAt}`,
+    // 続報は速報ですでに全員へ知らせているため、メンションを付けない
+    isFollowUp: Boolean(quake.isFollowUp),
     url: quake.url,
     emoji: style.emoji,
     color: style.color,
@@ -71,6 +76,7 @@ export function buildNotification(quake, config, source) {
     fields,
     imageUrl: detail.mapImageUrl,
     footer: source.label,
+    attribution: source.attribution,
   };
 }
 
@@ -102,7 +108,8 @@ function formatAreas(areas, maxCities = 10) {
 export function buildOverflowNotice(skipped, threshold, source) {
   const lines = skipped.map((q) => {
     const { emoji } = intensityStyle(q.maxIntensity);
-    return `${emoji} 震度${q.maxIntensity}　${q.epicenter}（M${q.magnitude}）　${q.occurredAt}`;
+    const place = q.epicenter ? `${q.epicenter}（M${q.magnitude}）` : '震源は調査中（震度速報）';
+    return `${emoji} 震度${q.maxIntensity}　${place}　${q.occurredAt}`;
   });
 
   return {
@@ -115,6 +122,7 @@ export function buildOverflowNotice(skipped, threshold, source) {
     caution: null,
     fields: [],
     footer: source.label,
+    attribution: source.attribution,
   };
 }
 
@@ -131,5 +139,6 @@ export function toPlainText(notification) {
   if (notification.caution) lines.push('', `❗ ${notification.caution}`);
 
   lines.push('', `🔗 ${notification.url}`);
+  if (notification.attribution) lines.push(`出典: ${notification.footer}（${notification.attribution}）`);
   return lines.join('\n');
 }

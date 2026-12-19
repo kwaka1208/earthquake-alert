@@ -84,7 +84,7 @@ dry-run: ## ローカルで通知内容を確認する（送信しない）
 	@$(NODE) check-earthquake.js --dry-run
 
 clean: ## ローカルの state.json とログを削除する
-	@rm -f state.json state.json.tmp logs/*.log
+	@rm -f state.json state.json.tmp state.json.lock logs/*.log
 	@echo "ローカルの状態ファイルとログを削除しました。"
 
 # ------------------------------------------------------------------ 転送

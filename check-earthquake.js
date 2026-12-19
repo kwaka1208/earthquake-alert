@@ -21,6 +21,7 @@ import { buildNotification, buildOverflowNotice } from './src/formatter.js';
 import { meetsThreshold } from './src/intensity.js';
 import { logger, setLoggerTimeZone } from './src/logger.js';
 import { createNotifiers } from './src/notifiers/index.js';
+import { acquireLock } from './src/lock.js';
 import { createSource } from './src/sources/index.js';
 import { emptySourceState, loadState, saveState } from './src/state.js';
 
@@ -97,6 +98,24 @@ async function main() {
   }
 
   const statePath = resolvePath(config.stateFile);
+
+  // 取得間隔を1分より短くすると、前の実行が終わる前に次の実行が始まることがある
+  const releaseLock = acquireLock(`${statePath}.lock`);
+  if (!releaseLock) {
+    logger.info('前回の実行が続いているため、今回は取得しません。');
+    return;
+  }
+
+  try {
+    await checkAllSources(config, groups, statePath, args);
+  } finally {
+    releaseLock();
+  }
+
+  logger.info('処理を終了しました。');
+}
+
+async function checkAllSources(config, groups, statePath, args) {
   const state = loadState(statePath, config.source);
 
   for (const [name, notifiers] of groups) {
@@ -114,8 +133,6 @@ async function main() {
 
     saveState(statePath, state, config.stateHistoryLimit);
   }
-
-  logger.info('処理を終了しました。');
 }
 
 /** 通知先を取得元ごとにまとめる */
@@ -147,7 +164,7 @@ async function checkSource(source, notifiers, sourceState, config, args) {
 
   // 取得間隔の判定に使うため、処理の終了時刻ではなく取得の開始時刻を記録する
   const checkedAt = new Date().toISOString();
-  const quakes = await source.fetchQuakes();
+  const quakes = await source.fetchQuakes({ cache: sourceState.cache });
   logger.info(`${prefix} ${quakes.length} 件の地震を取得しました。`);
 
   const notifiedIds = new Set(sourceState.notifiedIds);
@@ -159,16 +176,27 @@ async function checkSource(source, notifiers, sourceState, config, args) {
 
   // 初回実行 or --init: 既存の地震をまとめて通知してしまわないよう、記録だけ行う
   if (args.init || (!sourceState.initialized && !config.notifyOnFirstRun)) {
-    for (const quake of quakes) notifiedIds.add(quake.id);
+    for (const quake of quakes) {
+      notifiedIds.add(quake.id);
+      // 震度速報を記録したら、あとから出る同じ地震の続報も送らない
+      if (quake.preliminary && quake.eventId) notifiedIds.add(quake.eventId);
+    }
     commit();
     logger.info(`${prefix} 初期化しました。掲載中の ${quakes.length} 件を通知済みとして記録し、通知は行いませんでした。`);
     return;
   }
 
-  // 閾値以上かつ未通知のものだけを対象にする
+  // 震度速報で通知済みの地震の詳しい情報は「続報」として扱う
+  for (const quake of quakes) {
+    quake.isFollowUp = Boolean(quake.followUpOf && notifiedIds.has(quake.followUpOf));
+    if (quake.isFollowUp && !config.jmaFollowUp) notifiedIds.add(quake.id);
+  }
+
+  // 閾値以上かつ未通知のものだけを対象にする。
+  // 続報は、震度が見直されて閾値を下回っても、速報を受け取った人へ詳細を届けるため送る
   const targets = quakes
     .filter((q) => !notifiedIds.has(q.id))
-    .filter((q) => meetsThreshold(q.maxIntensity, config.threshold));
+    .filter((q) => q.isFollowUp || meetsThreshold(q.maxIntensity, config.threshold));
 
   if (targets.length === 0) {
     logger.info(`${prefix} 通知対象の地震はありませんでした。`);
@@ -209,6 +237,11 @@ async function checkSource(source, notifiers, sourceState, config, args) {
   } finally {
     commit();
   }
+}
+
+/** チェック間隔（秒）。checkIntervalSeconds があればそちらを使う */
+function intervalSeconds(config) {
+  return config.checkIntervalSeconds || config.checkIntervalMinutes * 60;
 }
 
 /** 取得元に最短の取得間隔があり、前回の取得からその時間が経っていなければ true */
@@ -256,8 +289,10 @@ function printStatus(config) {
   const sourceNames = [...new Set(enabled.map((n) => n.source))];
   const labels = Object.fromEntries(sourceNames.map((name) => [name, createSource(name, config).label]));
 
-  let interval = `${config.checkIntervalMinutes}分ごと`;
-  if (sourceNames.includes('yahoo') && config.yahooIntervalMinutes > config.checkIntervalMinutes) {
+  let interval = config.checkIntervalSeconds
+    ? `${config.checkIntervalSeconds}秒ごと`
+    : `${config.checkIntervalMinutes}分ごと`;
+  if (sourceNames.includes('yahoo') && config.yahooIntervalMinutes * 60 > intervalSeconds(config)) {
     interval += `（Yahoo!天気・災害は${config.yahooIntervalMinutes}分ごと）`;
   }
 
@@ -293,7 +328,8 @@ async function runTestNotify(config, groups) {
 
   for (const [name, notifiers] of groups) {
     const source = createSource(name, config);
-    const interval = Math.max(config.checkIntervalMinutes, source.minIntervalMinutes ?? 0);
+    const seconds = Math.max(intervalSeconds(config), (source.minIntervalMinutes ?? 0) * 60);
+    const interval = seconds < 60 ? `${seconds}秒` : `${seconds / 60}分`;
     const notification = {
       title: '✅ テスト通知（地震情報チェッカー）',
       subtitle: 'この通知が届いていれば、通知先の設定は正しく動作しています。',
@@ -305,10 +341,11 @@ async function runTestNotify(config, groups) {
       fields: [
         { label: '取得元', displayLabel: '📡 取得元', value: source.label },
         { label: '通知の閾値', displayLabel: '📈 通知の閾値', value: `震度${config.threshold}以上` },
-        { label: 'チェック間隔', displayLabel: '🕒 チェック間隔', value: `${interval}分ごと` },
+        { label: 'チェック間隔', displayLabel: '🕒 チェック間隔', value: `${interval}ごと` },
         { label: '通知先', displayLabel: '📣 通知先', value: notifiers.map((n) => n.name).join(', ') },
       ],
       footer: source.label,
+      attribution: source.attribution,
     };
 
     if (!(await deliver(notifiers, notification, 'test'))) ok = false;

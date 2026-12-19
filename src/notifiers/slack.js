@@ -35,7 +35,8 @@ export class SlackNotifier extends Notifier {
   async send(notification) {
     // attachments 内の blocks を使っているため、この text がメッセージ本文として
     // 表示される。@channel などのメンションはここへ入れないと展開されない。
-    const mention = MENTIONS[this.options.mention ?? 'channel'];
+    // 続報は速報ですでに知らせているため、メンションを付けない
+    const mention = notification.isFollowUp ? '' : MENTIONS[this.options.mention ?? 'channel'];
 
     const payload = {
       // 通知バナーやチャンネル一覧に表示されるテキスト
@@ -141,7 +142,14 @@ function buildBlocks(notification) {
 
   blocks.push({
     type: 'context',
-    elements: [{ type: 'mrkdwn', text: `出典: <${notification.url}|${notification.footer}>` }],
+    elements: [
+      {
+        type: 'mrkdwn',
+        text: `出典: <${notification.url}|${notification.footer}>${
+          notification.attribution ? `　${notification.attribution}` : ''
+        }`,
+      },
+    ],
   });
 
   return blocks;

@@ -61,6 +61,38 @@ export async function fetchHtml(url, { timeoutMs = 15000, userAgent } = {}) {
 }
 
 /**
+ * 条件付き HTTP GET。前回の ETag / Last-Modified を送り、変わっていなければ本文を受け取らない。
+ * @returns {Promise<{notModified: boolean, body?: string, etag?: string, lastModified?: string}>}
+ */
+export async function fetchIfModified(url, { etag, lastModified, timeoutMs = 15000, userAgent } = {}) {
+  const headers = {
+    'User-Agent': userAgent,
+    Accept: 'application/atom+xml,application/xml,text/xml',
+  };
+  // ETag のほうが正確なので、あれば ETag だけを送る（Last-Modified は秒単位で、同じ秒の更新を見分けられない）
+  if (etag) headers['If-None-Match'] = etag;
+  else if (lastModified) headers['If-Modified-Since'] = lastModified;
+
+  const response = await fetch(url, {
+    headers,
+    signal: AbortSignal.timeout(timeoutMs),
+    redirect: 'follow',
+  });
+
+  if (response.status === 304) return { notModified: true };
+  if (!response.ok) {
+    throw new Error(`取得に失敗しました (HTTP ${response.status}): ${url}`);
+  }
+
+  return {
+    notModified: false,
+    body: await response.text(),
+    etag: response.headers.get('etag') ?? undefined,
+    lastModified: response.headers.get('last-modified') ?? undefined,
+  };
+}
+
+/**
  * 一覧ページの「地震の履歴」テーブルを解析する。
  * @returns {Array<{id: string, url: string, occurredAt: string, epicenter: string, magnitude: string, maxIntensity: string}>}
  */

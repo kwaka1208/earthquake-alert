@@ -9,7 +9,7 @@ cron からの定期実行を想定しています。
 | `source` | 取得元 | 特徴 |
 |---|---|---|
 | `"yahoo"`（既定） | [Yahoo!天気・災害の地震情報](https://typhoon.yahoo.co.jp/weather/jp/earthquake/) | 公開ページを解析する。震源地の地図画像が付く |
-| `"jma"` | [気象庁防災情報XMLの高頻度フィード](https://www.data.jma.go.jp/developer/xml/feed/eqvol.xml) | 気象庁の電文「震源・震度に関する情報」を直接読む。ページ構造の変更に左右されない |
+| `"jma"` | [気象庁防災情報XMLの高頻度フィード](https://www.data.jma.go.jp/developer/xml/feed/eqvol.xml) | 気象庁の電文「震度速報」と「震源・震度に関する情報」を直接読む。地震の約1分半後に通知でき、ページ構造の変更に左右されない |
 
 - 外部ライブラリへの依存はありません（Node.js の標準機能のみ。v22.23.2 で動作確認）
 - 同じ地震を繰り返し通知しません（通知済みIDを取得元ごとに `state.json` へ記録）
@@ -222,6 +222,18 @@ node check-earthquake.js --init
 */10 * * * * cd /path/to/dn && TZ=Asia/Tokyo PATH=/usr/bin:/usr/bin:/bin ./run.sh >> /path/to/dn/logs/check.log 2>&1 # earthquake-notifier
 ```
 
+`checkIntervalSeconds` を指定すると、そちらが優先されます。cron は1分より細かく起動できないため、
+`sleep` を付けた行を1分に複数並べます（20秒なら次の3行）。
+
+```
+* * * * * cd /path/to/dn && ... ./run.sh >> /path/to/dn/logs/check.log 2>&1 # earthquake-notifier
+* * * * * sleep 20; cd /path/to/dn && ... ./run.sh >> /path/to/dn/logs/check.log 2>&1 # earthquake-notifier
+* * * * * sleep 40; cd /path/to/dn && ... ./run.sh >> /path/to/dn/logs/check.log 2>&1 # earthquake-notifier
+```
+
+前の実行が終わらないうちに次の実行が始まった場合は、後の実行が何もせずに終わります
+（`state.json.lock` で重複を防ぎます）。
+
 間隔を変えるときは `config.json` を書き換えて `./install-cron.sh --install` を再実行します
 （同じ行が置き換わるため重複登録されません）。解除は `./install-cron.sh --uninstall` です。
 
@@ -234,7 +246,9 @@ node check-earthquake.js --init
 | `jmaFeedUrl` | 気象庁の高頻度フィード（地震火山） | 取得元が `"jma"` のときに読むフィード |
 | `threshold` | `"4"` | この震度以上を通知する。`"1"`〜`"4"`, `"5弱"`, `"5強"`, `"6弱"`, `"6強"`, `"7"` |
 | `checkIntervalMinutes` | `10` | チェック間隔（分）。`install-cron.sh` がこの値で cron へ登録する |
+| `checkIntervalSeconds` | `null` | 1分より短いチェック間隔（秒）。`10`、`12`、`15`、`20`、`30` のいずれか。指定すると `checkIntervalMinutes` より優先される |
 | `yahooIntervalMinutes` | `10` | Yahoo! を取得する最短の間隔（分）。前回の取得からこの時間が経つまで Yahoo! の取得を見送る。`0` で毎回取得する |
+| `jmaFollowUp` | `true` | 震度速報で通知した地震に「震源・震度に関する情報」が出たら、震源や規模を載せた続報を送る（`"jma"` のみ）。`false` なら速報だけを送る |
 | `fetchDetail` | `true` | 詳細ページも取得し、深さ・各地の震度・地図画像を通知に含める（`"yahoo"` のみ。`"jma"` では電文に含まれるため使わない） |
 | `maxNotificationsPerRun` | `5` | 1回の実行で個別通知する上限。超過分は1通にまとめる（余震連発時の対策） |
 | `maxCitiesInNotification` | `10` | 通知に載せる市区町村名の上限 |
@@ -282,6 +296,7 @@ Discord の通知先（`type: "discord"`）では、さらに次のキーを指�
 ```json
 {
   "checkIntervalMinutes": 1,
+  "checkIntervalSeconds": 20,
   "yahooIntervalMinutes": 10,
   "notifiers": [
     {
@@ -312,16 +327,30 @@ Discord の通知先（`type: "discord"`）では、さらに次のキーを指�
 
 ### 気象庁（`"jma"`）を使うときの注意
 
-- **チェック間隔は1〜2分にしてください。** 高頻度フィードは毎分更新されますが、
+- **チェック間隔は `checkIntervalSeconds` の20秒をおすすめします。** 高頻度フィードは毎分更新され、
   載るのは直近10分ほどの電文だけです。間隔が長いと地震を取りこぼします。
+  フィードは配信側で最大60秒キャッシュされるため、20秒より短くしても速くはなりません。
   Yahoo! と併用する場合も、Yahoo! は `yahooIntervalMinutes`（既定10分）ごとにしか取得しないため、
   Yahoo! への負荷は増えません。
-- 読むのは「震源・震度に関する情報」（VXSE53）だけです。地震から数分後に発表されます。
-  「震度速報」（VXSE51）は使いません。
-- 訓練・試験の電文は通知しません。同じ地震の続報や訂正は、最初の1回だけ通知します。
-  取り消された地震は通知しません。
+- 読むのは次の2つの電文です。
+
+  | 電文 | 発表 | 通知の内容 |
+  |---|---|---|
+  | 震度速報（VXSE51） | 地震の約1分半後 | 最大震度と、それを観測した地域。震源と規模はまだない |
+  | 震源・震度に関する情報（VXSE53） | 地震の数分後 | 震源・規模・深さ・市町村ごとの震度・津波の有無 |
+
+  震度速報で通知した地震は、震源・震度に関する情報が出たときに続報を送ります（`jmaFollowUp`）。
+  続報にはメンションを付けません。続報は、震度が見直されて閾値を下回っても送ります。
+  両方の電文がそろってから取得した場合は、震源・震度に関する情報だけを1回通知します。
+- 相手先への負荷を抑えるため、フィードは ETag を使って条件付きで取得し（変わっていなければ本文を受け取らない）、
+  一度取得した電文は取り直しません。取得済みの電文は `state.json` に保存します。
+  気象庁は、1日10GB以上ダウンロードするアクセス元を遮断しています。この作りでは1日数十MBに収まります。
+- 訓練・試験の電文は通知しません。同じ地震の訂正は通知しません。取り消された地震は通知しません。
+- 通知の出典欄に、気象庁の電文を編集・加工していることと、編集の責任が配信者にあることを載せます
+  （[気象庁の留意事項](https://xml.kishou.go.jp/considerationforxml.pdf)に沿うため）。
 - 通知に地図画像は付きません。「詳細を見る」のリンク先は、気象庁の地震情報の地図ページです。
 - 地震IDには電文の `EventID` を使います。これは Yahoo! の詳細ページURLの14桁と同じ値です。
+  震度速報は `EventID-flash` として記録します。
 
 ## コマンド
 
@@ -342,7 +371,7 @@ EQ_DEBUG=1 node check-earthquake.js    # デバッグログとスタックトレ
 1. 取得元から地震情報を読み取る（`"yahoo"` は前回の取得から `yahooIntervalMinutes` 分経っていなければ見送る）
    - `"yahoo"`: 一覧ページの「地震の履歴」テーブルから10件程度を読み取る。
      詳細ページURLに含まれる14桁の数値（例 `20260823224502`）を地震の一意IDとして扱う
-   - `"jma"`: 高頻度フィードから「震源・震度に関する情報」の電文を取得して読み取る。
+   - `"jma"`: 高頻度フィードから「震度速報」と「震源・震度に関する情報」の電文のうち、まだ取得していないものを取得して読み取る。
      電文の `EventID`（同じく14桁）を地震の一意IDとして扱う
 2. `state.json` のその取得元の記録に未記録で、かつ `threshold` 以上の地震を通知対象にする
 3. `"yahoo"` の場合は、対象のみ詳細ページを追加取得する（サイトへの負荷を抑えるため）
@@ -429,6 +458,9 @@ const NOTIFIER_TYPES = {
 | `color` | 震度に応じた色（`#c0192b` など） |
 | `caution` | 震度5以上のときの注意文（それ以外は `null`） |
 | `imageUrl` | 震源地の地図画像URL（取得元が `"jma"` の場合はなし） |
+| `footer` | 出典の名前（`気象庁` など） |
+| `attribution` | 出典に添える注記（取得元が `"jma"` の場合のみ。編集・加工していることと編集の責任の所在） |
+| `isFollowUp` | 震度速報の続報なら `true`。メンションを付けないときの判定に使う |
 
 ## 構成
 
@@ -440,7 +472,7 @@ const NOTIFIER_TYPES = {
 ├── .env                    接続先（.gitignore 対象）
 ├── Makefile                デプロイ・運用コマンド
 ├── install-cron.sh         crontab への登録・解除
-├── state.json              取得元ごとの通知済みの地震ID（自動生成）
+├── state.json              取得元ごとの通知済みの地震IDと、取得済みの電文（自動生成）
 ├── logs/check.log          cron 実行ログ
 └── src/
     ├── config.js           設定の読み込みと検証、${ENV} の展開
@@ -448,6 +480,7 @@ const NOTIFIER_TYPES = {
     ├── intensity.js        震度の比較（5弱 < 5強 < 6弱 …）と絵文字・色
     ├── formatter.js        通知内容の組み立て（通知先に依存しない中間表現）
     ├── state.js            通知済みIDの保存（取得元ごと）
+    ├── lock.js             実行の重複を防ぐロック
     ├── logger.js           タイムスタンプ付きログ
     ├── sources/
     │   ├── index.js        取得元のファクトリ（通知先の source で切り替え）
@@ -467,6 +500,6 @@ const NOTIFIER_TYPES = {
   その場合は `src/scraper.js` の `parseList()` / `parseDetail()` を修正してください。
   抽出できなかった場合はログに警告が出ます。
 - 一覧ページに掲載されるのは直近10件程度です。チェック間隔が長すぎると取りこぼす可能性があるため、
-  10分程度を目安にしてください（`"jma"` の場合は1〜2分）。
+  10分程度を目安にしてください（`"jma"` の場合は20秒）。
 - このプログラムは緊急地震速報ではありません。地震発生後、取得元に情報が掲載されてから
-  最大で `checkIntervalMinutes` 分の遅れが生じます。防災上の一次情報源としては使用しないでください。
+  最大でチェック間隔ぶんの遅れが生じます（`"jma"` では配信側のキャッシュでさらに最大60秒）。防災上の一次情報源としては使用しないでください。

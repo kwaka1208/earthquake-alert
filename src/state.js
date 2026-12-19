@@ -13,7 +13,7 @@ const STATE_VERSION = 2;
 
 /** 取得元1つ分の状態 */
 export function emptySourceState() {
-  return { initialized: false, lastCheckedAt: null, notifiedIds: [] };
+  return { initialized: false, lastCheckedAt: null, notifiedIds: [], cache: {} };
 }
 
 /** 旧形式から引き継ぐ場合もあるため、取得元1つ分の項目だけを取り出す */
@@ -22,13 +22,15 @@ function normalizeSourceState(value) {
     initialized: value?.initialized === true,
     lastCheckedAt: value?.lastCheckedAt ?? null,
     notifiedIds: Array.isArray(value?.notifiedIds) ? value.notifiedIds : [],
+    // 取得元が自由に使う保存領域（気象庁: 取得済みの電文とフィードの ETag）
+    cache: value?.cache && typeof value.cache === 'object' ? value.cache : {},
   };
 }
 
 /**
  * @param {string} path
  * @param {string} legacySource 旧形式（取得元が1つだった頃）の記録を引き継ぐ取得元
- * @returns {{version: number, sources: Record<string, {initialized: boolean, lastCheckedAt: string|null, notifiedIds: string[]}>}}
+ * @returns {{version: number, sources: Record<string, {initialized: boolean, lastCheckedAt: string|null, notifiedIds: string[], cache: object}>}}
  */
 export function loadState(path, legacySource) {
   if (!existsSync(path)) return { version: STATE_VERSION, sources: {} };

@@ -42,7 +42,8 @@ export class DiscordNotifier extends Notifier {
   }
 
   async send(notification) {
-    const mention = MENTIONS[this.options.mention ?? 'everyone'];
+    // 続報は速報ですでに知らせているため、メンションを付けない
+    const mention = notification.isFollowUp ? '' : MENTIONS[this.options.mention ?? 'everyone'];
 
     const payload = {
       // 通知やチャンネル一覧に表示されるテキスト。メンションは embed 内では展開されないためここへ入れる
@@ -89,7 +90,12 @@ function buildEmbed(notification) {
         value: truncate(String(f.value), LIMITS.fieldValue),
         inline: !String(f.value).includes('\n') && String(f.value).length <= 60,
       })),
-    footer: { text: truncate(`出典: ${notification.footer}`, LIMITS.footer) },
+    footer: {
+      text: truncate(
+        `出典: ${notification.footer}${notification.attribution ? `\n${notification.attribution}` : ''}`,
+        LIMITS.footer,
+      ),
+    },
   };
 
   if (description.length > 0) embed.description = truncate(description.join('\n\n'), LIMITS.description);

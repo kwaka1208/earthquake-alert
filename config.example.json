@@ -1,7 +1,9 @@
 {
   "threshold": "4",
   "checkIntervalMinutes": 1,
+  "checkIntervalSeconds": 20,
   "yahooIntervalMinutes": 10,
+  "jmaFollowUp": true,
 
   "source": "yahoo",
   "sourceUrl": "https://typhoon.yahoo.co.jp/weather/jp/earthquake/",
